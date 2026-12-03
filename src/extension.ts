@@ -103,7 +103,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   void updateContextKeys();
   updateStatus(context);
-  void registerCurrentSandbox(context);
+  void migrateKnownSandboxes(context).then(() => registerCurrentSandbox(context));
 }
 
 export async function deactivate(): Promise<void> {
@@ -195,11 +195,19 @@ async function resetCommand(context: vscode.ExtensionContext): Promise<void> {
       confirm,
     );
     if (choice !== confirm) return;
-    const deleted = await enqueue(() => createRunner(context, settings).resetReusable());
-    if (deleted) await afterSandboxesDeleted(context, [deleted]);
-    void vscode.window.showInformationMessage(
-      deleted ? `Deleted sandbox ${deleted}.` : "This workspace has no sandbox to delete.",
-    );
+    // Only the confirmed sandbox: a run may have replaced it while the dialog was open.
+    const deleted = await enqueue(() => createRunner(context, settings).resetReusable(id));
+    if (!deleted) {
+      const now = context.workspaceState.get<string>(storeKey(settings));
+      void vscode.window.showWarningMessage(
+        now
+          ? `Nothing was deleted: this workspace switched to sandbox ${now.slice(0, 8)} while you were confirming. Run the command again to delete that one.`
+          : "Nothing was deleted: this workspace no longer has a sandbox.",
+      );
+      return;
+    }
+    await afterSandboxesDeleted(context, [deleted]);
+    void vscode.window.showInformationMessage(`Deleted sandbox ${deleted}.`);
   } catch (err) {
     await reportError(err);
   }
@@ -311,28 +319,47 @@ async function afterSandboxesDeleted(context: vscode.ExtensionContext, ids: read
   for (const [port, forward] of [...forwards]) {
     if (gone.has(forward.sandboxId)) await stopForward(port);
   }
-  await updateKnownSandboxes(context, (known) => ids.forEach((id) => delete known[id]));
+  await forgetSandboxes(context, ids);
   updateStatus(context);
   sandboxFiles.refresh();
 }
 
 // ── Which workspace on this machine reuses which sandbox ────────────────────
 // Kept in global state so cleanup can tell sandboxes other workspaces still use from forgotten ones.
-// Best effort: windows don't see each other's writes until they reload this state.
+// One key per sandbox: windows share global state, and a single shared map written back whole by
+// each window let one window's stale copy erase another's entries.
 
-const KNOWN_SANDBOXES_KEY = "acaSandbox.knownSandboxes";
+const KNOWN_SANDBOX_PREFIX = "acaSandbox.knownSandbox:";
+/** 0.4.0 kept everything in one map under this key; migrated on activation. */
+const LEGACY_KNOWN_SANDBOXES_KEY = "acaSandbox.knownSandboxes";
 
 function knownSandboxes(context: vscode.ExtensionContext): Record<string, KnownSandbox> {
-  return { ...context.globalState.get<Record<string, KnownSandbox>>(KNOWN_SANDBOXES_KEY) };
+  const known: Record<string, KnownSandbox> = {};
+  for (const key of context.globalState.keys()) {
+    const entry = key.startsWith(KNOWN_SANDBOX_PREFIX) ? context.globalState.get<KnownSandbox>(key) : undefined;
+    if (entry) known[key.slice(KNOWN_SANDBOX_PREFIX.length)] = entry;
+  }
+  return known;
 }
 
-async function updateKnownSandboxes(
-  context: vscode.ExtensionContext,
-  change: (known: Record<string, KnownSandbox>) => void,
-): Promise<void> {
-  const known = knownSandboxes(context);
-  change(known);
-  await context.globalState.update(KNOWN_SANDBOXES_KEY, known);
+async function rememberSandbox(context: vscode.ExtensionContext, id: string): Promise<void> {
+  const entry: KnownSandbox = { workspace: workspaceLabel(), since: new Date().toISOString() };
+  await context.globalState.update(KNOWN_SANDBOX_PREFIX + id, entry);
+}
+
+async function forgetSandboxes(context: vscode.ExtensionContext, ids: readonly string[]): Promise<void> {
+  await Promise.all(ids.map((id) => context.globalState.update(KNOWN_SANDBOX_PREFIX + id, undefined)));
+}
+
+async function migrateKnownSandboxes(context: vscode.ExtensionContext): Promise<void> {
+  const legacy = context.globalState.get<Record<string, KnownSandbox>>(LEGACY_KNOWN_SANDBOXES_KEY);
+  if (!legacy) return;
+  for (const [id, entry] of Object.entries(legacy)) {
+    if (!context.globalState.get(KNOWN_SANDBOX_PREFIX + id)) {
+      await context.globalState.update(KNOWN_SANDBOX_PREFIX + id, entry);
+    }
+  }
+  await context.globalState.update(LEGACY_KNOWN_SANDBOXES_KEY, undefined);
 }
 
 function workspaceLabel(): string {
@@ -344,10 +371,8 @@ async function registerCurrentSandbox(context: vscode.ExtensionContext): Promise
   const settings = readGroupSettings();
   if (missingGroupSettings(settings).length) return;
   const id = context.workspaceState.get<string>(storeKey(settings));
-  if (id && knownSandboxes(context)[id]?.workspace !== workspaceLabel()) {
-    await updateKnownSandboxes(context, (known) => {
-      known[id] = { workspace: workspaceLabel(), since: new Date().toISOString() };
-    });
+  if (id && context.globalState.get<KnownSandbox>(KNOWN_SANDBOX_PREFIX + id)?.workspace !== workspaceLabel()) {
+    await rememberSandbox(context, id);
   }
 }
 
@@ -631,10 +656,8 @@ function createRunner(context: vscode.ExtensionContext, settings: GroupSettings)
       set: async (id) => {
         const previous = context.workspaceState.get<string>(key);
         await context.workspaceState.update(key, id);
-        await updateKnownSandboxes(context, (known) => {
-          if (previous && previous !== id) delete known[previous];
-          if (id) known[id] = { workspace: workspaceLabel(), since: new Date().toISOString() };
-        });
+        if (previous && previous !== id) await forgetSandboxes(context, [previous]);
+        if (id) await rememberSandbox(context, id);
       },
     },
     log,
