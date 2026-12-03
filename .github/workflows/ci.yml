@@ -22,7 +22,7 @@ jobs:
       - run: npm test
       - name: Package
         run: npx vsce package --no-dependencies -o aca-sandbox-runner.vsix
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: vsix
           path: aca-sandbox-runner.vsix
