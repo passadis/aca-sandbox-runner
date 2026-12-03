@@ -20,6 +20,9 @@ import {
 } from "./groupCommands";
 import { RunCodeTool, TOOL_NAME } from "./lmTool";
 import { PortForwarder } from "./portForward";
+import { SNIPPET_DIR } from "./runners";
+import { SandboxFileSystem } from "./sandboxFs";
+import { SANDBOX_SCHEME, SandboxFileSystemProvider, sandboxUri } from "./sandboxFsProvider";
 import { errorMessage, type RunOutcome, SandboxRunner } from "./sandboxService";
 import { SandboxPseudoterminal } from "./terminal";
 
@@ -30,6 +33,8 @@ let cachedConnection: { key: string; connection: GroupConnection } | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 /** Active port forwards, keyed by sandbox port. */
 const forwards = new Map<number, { forwarder: PortForwarder; sandboxId: string; url: string }>();
+/** The `acasandbox:` file system shown in the Explorer. */
+let sandboxFiles: SandboxFileSystemProvider;
 
 class ConfigurationMissingError extends Error {}
 
@@ -41,6 +46,15 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const runCode = (languageId: string, code: string, token?: vscode.CancellationToken) =>
     enqueue(() => runInSandbox(context, languageId, code, token));
+  sandboxFiles = new SandboxFileSystemProvider(
+    new SandboxFileSystem({
+      api: () => getClient(requireGroupSettings()).sandboxes,
+      // The remembered ID is used as is; a stopped or deleted sandbox is handled by wakeSandbox.
+      currentSandbox: async () =>
+        context.workspaceState.get<string>(storeKey(requireGroupSettings())) ?? wakeSandboxForFiles(context),
+      wakeSandbox: () => wakeSandboxForFiles(context),
+    }),
+  );
   const groupDeps: GroupCommandDeps = {
     log,
     reportError,
@@ -57,6 +71,14 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("acaSandbox.grantAccess", () => grantAccessCommand(groupDeps)),
     vscode.commands.registerCommand("acaSandbox.openTerminal", () => openTerminalCommand(context)),
     vscode.commands.registerCommand("acaSandbox.forwardPort", () => forwardPortCommand(context)),
+    vscode.workspace.registerFileSystemProvider(SANDBOX_SCHEME, sandboxFiles, { isCaseSensitive: true }),
+    sandboxFiles,
+    vscode.commands.registerCommand("acaSandbox.openFiles", openFilesCommand),
+    vscode.commands.registerCommand("acaSandbox.refreshFiles", () => sandboxFiles.refresh()),
+    vscode.window.onDidCloseTerminal((t) => {
+      // Commands typed in a sandbox terminal may have changed files.
+      if (t.name === SANDBOX_TERMINAL_NAME) sandboxFiles.refresh();
+    }),
     vscode.commands.registerCommand("acaSandbox.stopPortForward", stopPortForwardCommand),
     vscode.commands.registerCommand("acaSandbox.menu", menuCommand),
     vscode.window.registerTerminalProfileProvider("acaSandbox.terminal", {
@@ -71,6 +93,7 @@ export function activate(context: vscode.ExtensionContext): void {
         cachedConnection = undefined;
         void updateContextKeys();
         updateStatus(context);
+        sandboxFiles.refresh();
       }
     }),
   );
@@ -162,6 +185,8 @@ async function resetCommand(context: vscode.ExtensionContext): Promise<void> {
 
 // ── Terminal ────────────────────────────────────────────────────────────────
 
+const SANDBOX_TERMINAL_NAME = "ACA Sandbox";
+
 function openTerminalCommand(context: vscode.ExtensionContext): void {
   const terminal = vscode.window.createTerminal(sandboxTerminalOptions(context));
   terminal.show();
@@ -187,7 +212,85 @@ function sandboxTerminalOptions(context: vscode.ExtensionContext): vscode.Extens
       signal,
     });
   });
-  return { name: "ACA Sandbox", pty, iconPath: new vscode.ThemeIcon("cloud") };
+  return { name: SANDBOX_TERMINAL_NAME, pty, iconPath: new vscode.ThemeIcon("cloud") };
+}
+
+// ── Sandbox files in the Explorer ───────────────────────────────────────────
+
+async function openFilesCommand(): Promise<void> {
+  try {
+    const settings = requireGroupSettings();
+    const items: Array<vscode.QuickPickItem & { path?: string }> = [
+      {
+        label: SNIPPET_DIR,
+        description: "your runs",
+        detail: "Snippets you run, and files your code writes with relative paths (runs start here)",
+        path: SNIPPET_DIR,
+      },
+      { label: "/root", description: "home folder", detail: "Mostly hidden shell config files", path: "/root" },
+      { label: "/", description: "the whole file system", path: "/" },
+      { label: "Other folder…" },
+    ];
+    const picked = await vscode.window.showQuickPick(items, { title: "Sandbox folder to show in the Explorer" });
+    if (!picked) return;
+    const path =
+      picked.path ??
+      (await vscode.window.showInputBox({
+        title: "Sandbox folder to show in the Explorer",
+        prompt: "Absolute path inside the sandbox",
+        value: "/",
+        validateInput: (v) => (v.trim().startsWith("/") ? undefined : "Enter an absolute path, e.g. /home"),
+      }))?.trim();
+    if (!path) return;
+
+    const uri = sandboxUri(path);
+    const existing = vscode.workspace.workspaceFolders?.find((f) => f.uri.toString() === uri.toString());
+    if (existing) {
+      await vscode.commands.executeCommand("workbench.view.explorer");
+      return;
+    }
+
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "Connecting to the sandbox…" },
+      async () => {
+        try {
+          const stat = await vscode.workspace.fs.stat(uri);
+          if (!(stat.type & vscode.FileType.Directory)) {
+            throw new Error(`${path} in the sandbox is not a folder.`);
+          }
+        } catch (err) {
+          if (path !== SNIPPET_DIR || !(err instanceof vscode.FileSystemError) || err.code !== "FileNotFound") throw err;
+          await vscode.workspace.fs.createDirectory(uri); // not created until the first run
+        }
+      },
+    );
+
+    const name = `Sandbox (${settings.sandboxGroup}) ${path}`;
+    const index = vscode.workspace.workspaceFolders?.length ?? 0;
+    // Adding a second folder turns a single-folder window into a multi-root workspace, which
+    // restarts extensions; the provider is registered on activation, so the folder keeps working.
+    if (!vscode.workspace.updateWorkspaceFolders(index, 0, { uri, name })) {
+      throw new Error("VS Code did not accept the new workspace folder.");
+    }
+    log(`Added sandbox folder ${path} to the workspace as "${name}".`);
+    await vscode.commands.executeCommand("workbench.view.explorer");
+  } catch (err) {
+    await reportError(err);
+  }
+}
+
+/** Resumes the reused sandbox (or creates one) for the file system and returns its ID. */
+async function wakeSandboxForFiles(context: vscode.ExtensionContext): Promise<string> {
+  const settings = requireGroupSettings();
+  const { sandbox, created } = await enqueue(() =>
+    createRunner(context, settings).ensureReusable(readRunnerSettings()),
+  );
+  updateStatus(context);
+  if (created) {
+    log(`Sandbox files: using new sandbox ${sandbox.id}.`);
+    setTimeout(() => sandboxFiles.refresh(), 0); // everything listed so far came from the old one
+  }
+  return sandbox.id;
 }
 
 // ── Port forwarding ─────────────────────────────────────────────────────────
@@ -274,6 +377,7 @@ async function menuCommand(): Promise<void> {
   const items: Array<vscode.QuickPickItem & { command: string }> = [
     { label: "$(play) Run Selection or File in Sandbox", command: "acaSandbox.runSelection" },
     { label: "$(terminal) Open Terminal in Sandbox", command: "acaSandbox.openTerminal" },
+    { label: "$(folder-opened) Open Sandbox Files in Explorer…", command: "acaSandbox.openFiles" },
     { label: "$(globe) Open Sandbox Port in Browser…", command: "acaSandbox.forwardPort" },
     ...(forwards.size ? [{ label: "$(debug-disconnect) Stop Port Forwarding…", command: "acaSandbox.stopPortForward" }] : []),
     { label: "$(output) Show Output", command: "acaSandbox.showOutput" },
@@ -339,6 +443,7 @@ async function runInSandbox(
     output.appendLine(formatForOutputPanel(languageId, outcome));
     output.show(true);
     updateStatus(context);
+    sandboxFiles.refresh(); // the code may have written files
     return outcome;
   } catch (err) {
     await reportError(err);
