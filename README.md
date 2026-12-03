@@ -47,6 +47,14 @@ Then run **ACA Sandbox: Configure Sandbox Group** from the Command Palette.
 
 Sandboxes are billable Azure resources in your subscription. In `reuse` mode the sandbox is left in place between runs; use **ACA Sandbox: Delete Reused Sandbox** when you're done. Sandboxes don't see your local files — only the code you send.
 
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, test and build instructions, and pull request expectations.
+
+## Security
+
+Please report security vulnerabilities responsibly as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
-MIT
+This project is licensed under the [MIT License](LICENSE).
