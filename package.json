@@ -1,0 +1,244 @@
+{
+  "name": "aca-sandbox-runner",
+  "displayName": "ACA Sandbox Runner",
+  "description": "Run code (and AI-generated code) in isolated Azure Container Apps Sandboxes instead of on your machine. Includes a Copilot agent tool.",
+  "version": "0.1.0",
+  "publisher": "your-publisher-id",
+  "license": "MIT",
+  "preview": true,
+  "engines": {
+    "vscode": "^1.101.0"
+  },
+  "categories": [
+    "Azure",
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "azure",
+    "container apps",
+    "sandbox",
+    "code interpreter",
+    "ai agent",
+    "copilot"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/your-github-user/aca-sandbox-runner"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      {
+        "command": "acaSandbox.runSelection",
+        "title": "Run Selection or File in Sandbox",
+        "category": "ACA Sandbox",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "acaSandbox.configure",
+        "title": "Configure Sandbox Group",
+        "category": "ACA Sandbox"
+      },
+      {
+        "command": "acaSandbox.pickDiskImage",
+        "title": "Choose Public Disk Image",
+        "category": "ACA Sandbox"
+      },
+      {
+        "command": "acaSandbox.resetSandbox",
+        "title": "Delete Reused Sandbox",
+        "category": "ACA Sandbox"
+      },
+      {
+        "command": "acaSandbox.showOutput",
+        "title": "Show Output",
+        "category": "ACA Sandbox"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "acaSandbox.runSelection",
+          "group": "navigation@99"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "acaSandbox.runSelection",
+          "when": "resourceLangId in acaSandbox.supportedLanguages"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "acaSandbox.runSelection",
+        "key": "ctrl+alt+shift+r",
+        "mac": "cmd+alt+shift+r",
+        "when": "editorTextFocus"
+      }
+    ],
+    "configuration": {
+      "title": "ACA Sandbox Runner",
+      "properties": {
+        "acaSandbox.subscriptionId": {
+          "type": "string",
+          "default": "",
+          "description": "Azure subscription ID that contains the sandbox group."
+        },
+        "acaSandbox.resourceGroup": {
+          "type": "string",
+          "default": "",
+          "description": "Resource group that contains the sandbox group."
+        },
+        "acaSandbox.sandboxGroup": {
+          "type": "string",
+          "default": "",
+          "description": "Name of an existing sandbox group (Microsoft.App/sandboxGroups)."
+        },
+        "acaSandbox.region": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Azure region of the sandbox group, e.g. `eastus2`. Used to build the data-plane endpoint."
+        },
+        "acaSandbox.auth": {
+          "type": "string",
+          "enum": [
+            "azureCli",
+            "vscode"
+          ],
+          "enumDescriptions": [
+            "Use the account you signed in with `az login` or `azd auth login` (recommended).",
+            "Use VS Code's built-in Microsoft account sign-in (experimental: the sandbox data-plane scope may not be granted to VS Code)."
+          ],
+          "default": "azureCli",
+          "description": "How the extension gets Azure tokens."
+        },
+        "acaSandbox.tenantId": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Microsoft Entra tenant ID to sign in to."
+        },
+        "acaSandbox.diskImage": {
+          "type": "string",
+          "default": "ubuntu",
+          "markdownDescription": "Public disk image used for new sandboxes. Run **ACA Sandbox: Choose Public Disk Image** to see what is available. The image must contain the interpreters used in `#acaSandbox.runners#`."
+        },
+        "acaSandbox.cpu": {
+          "type": "string",
+          "default": "1000m",
+          "description": "CPU for new sandboxes (Kubernetes-style quantity)."
+        },
+        "acaSandbox.memory": {
+          "type": "string",
+          "default": "2048Mi",
+          "description": "Memory for new sandboxes (Kubernetes-style quantity)."
+        },
+        "acaSandbox.sandboxMode": {
+          "type": "string",
+          "enum": [
+            "reuse",
+            "ephemeral"
+          ],
+          "enumDescriptions": [
+            "Keep one sandbox per workspace and reuse it between runs (fast, keeps state).",
+            "Create a fresh sandbox for every run and delete it afterwards (clean, slower)."
+          ],
+          "default": "reuse",
+          "description": "Whether runs share a sandbox or each get a new one."
+        },
+        "acaSandbox.readyTimeoutSeconds": {
+          "type": "number",
+          "default": 180,
+          "minimum": 10,
+          "description": "How long to wait for a sandbox to reach the Running state."
+        },
+        "acaSandbox.execTimeoutSeconds": {
+          "type": "number",
+          "default": 120,
+          "minimum": 1,
+          "description": "Maximum time a single run may take before it is cancelled."
+        },
+        "acaSandbox.runners": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {
+            "python": "python3 {file}",
+            "javascript": "node {file}",
+            "typescript": "npx --yes tsx {file}",
+            "shellscript": "bash {file}",
+            "ruby": "ruby {file}",
+            "go": "go run {file}"
+          },
+          "markdownDescription": "Command used to run each VS Code language ID. `{file}` is replaced with the uploaded file path inside the sandbox."
+        }
+      }
+    },
+    "languageModelTools": [
+      {
+        "name": "aca-sandbox_run_code",
+        "toolReferenceName": "acaSandbox",
+        "displayName": "Run Code in ACA Sandbox",
+        "userDescription": "Runs a code snippet in an isolated Azure Container Apps Sandbox and returns stdout, stderr and the exit code.",
+        "modelDescription": "Executes a code snippet in an isolated, remote Azure Container Apps Sandbox (a microVM in the user's Azure subscription) and returns exit code, stdout and stderr. Use this instead of running untrusted or AI-generated code on the user's machine, for example to test a function, reproduce a bug, or compute a result. The sandbox has no access to the user's local files; include everything the code needs in the snippet. State (files, installed packages) may persist between calls when the user has enabled sandbox reuse.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(cloud)",
+        "tags": [
+          "azure",
+          "sandbox",
+          "code-execution"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "language": {
+              "type": "string",
+              "description": "VS Code language ID of the snippet, e.g. python, javascript, typescript, shellscript.",
+              "enum": [
+                "python",
+                "javascript",
+                "typescript",
+                "shellscript",
+                "ruby",
+                "go"
+              ]
+            },
+            "code": {
+              "type": "string",
+              "description": "The complete source code to run."
+            }
+          },
+          "required": [
+            "language",
+            "code"
+          ]
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run check && node esbuild.mjs --production",
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "package": "vsce package --no-dependencies",
+    "publish": "vsce publish --no-dependencies"
+  },
+  "dependencies": {
+    "@azure/containerapps-sandbox": "2.0.0-beta.1",
+    "@azure/core-auth": "^1.9.0",
+    "@azure/identity": "^4.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.101.0",
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.28.0",
+    "tsx": "^4.19.0",
+    "typescript": "~5.9.3"
+  }
+}
