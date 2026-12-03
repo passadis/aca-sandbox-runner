@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
-import type { SandboxGroupClient } from "@azure/containerapps-sandbox";
+import type { Sandbox, SandboxGroupClient } from "@azure/containerapps-sandbox";
+import { type CleanupCandidate, cleanupCandidates, deletionWarning, type KnownSandbox } from "./cleanup";
 import { createGroupConnection, type GroupConnection } from "./client";
 import {
   configTarget,
@@ -23,7 +24,7 @@ import { PortForwarder } from "./portForward";
 import { SNIPPET_DIR } from "./runners";
 import { SandboxFileSystem } from "./sandboxFs";
 import { SANDBOX_SCHEME, SandboxFileSystemProvider, sandboxUri } from "./sandboxFsProvider";
-import { errorMessage, type RunOutcome, SandboxRunner } from "./sandboxService";
+import { errorMessage, isNotFound, type RunOutcome, SandboxRunner } from "./sandboxService";
 import { SandboxPseudoterminal } from "./terminal";
 
 let output: vscode.OutputChannel;
@@ -85,7 +86,8 @@ export function activate(context: vscode.ExtensionContext): void {
       provideTerminalProfile: () => new vscode.TerminalProfile(sandboxTerminalOptions(context)),
     }),
     vscode.commands.registerCommand("acaSandbox.pickDiskImage", pickDiskImageCommand),
-    vscode.commands.registerCommand("acaSandbox.resetSandbox", () => enqueue(() => resetCommand(context))),
+    vscode.commands.registerCommand("acaSandbox.resetSandbox", () => resetCommand(context)),
+    vscode.commands.registerCommand("acaSandbox.cleanUp", () => cleanUpCommand(context)),
     vscode.commands.registerCommand("acaSandbox.showOutput", () => output.show(true)),
     vscode.lm.registerTool(TOOL_NAME, new RunCodeTool(runCode)),
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -94,12 +96,14 @@ export function activate(context: vscode.ExtensionContext): void {
         void updateContextKeys();
         updateStatus(context);
         sandboxFiles.refresh();
+        void registerCurrentSandbox(context);
       }
     }),
   );
 
   void updateContextKeys();
   updateStatus(context);
+  void registerCurrentSandbox(context);
 }
 
 export async function deactivate(): Promise<void> {
@@ -161,7 +165,7 @@ async function pickDiskImageCommand(): Promise<void> {
     if (picked) {
       await vscode.workspace.getConfiguration(SECTION).update("diskImage", picked.label, configTarget());
       void vscode.window.showInformationMessage(
-        `New sandboxes will use "${picked.label}". Run "ACA Sandbox: Delete Reused Sandbox" to apply it to the reused sandbox.`,
+        `New sandboxes will use "${picked.label}". Run "ACA Sandbox: Delete This Workspace's Sandbox" to apply it to the reused sandbox.`,
       );
     }
   } catch (err) {
@@ -172,14 +176,178 @@ async function pickDiskImageCommand(): Promise<void> {
 async function resetCommand(context: vscode.ExtensionContext): Promise<void> {
   try {
     const settings = requireGroupSettings();
-    const runner = createRunner(context, settings);
-    const deleted = await runner.resetReusable();
-    updateStatus(context);
+    const id = context.workspaceState.get<string>(storeKey(settings));
+    if (!id) {
+      void vscode.window.showInformationMessage("This workspace has no sandbox to delete.");
+      return;
+    }
+    // Asked outside the run queue, so an open dialog doesn't hold up runs.
+    const confirm = "Delete Sandbox";
+    const choice = await vscode.window.showWarningMessage(
+      `Delete this workspace's sandbox ${id.slice(0, 8)}?`,
+      {
+        modal: true,
+        detail:
+          "Its files, installed packages and running processes are deleted. This cannot be undone.\n\n" +
+          `Only this one sandbox is deleted: the sandbox group ${settings.sandboxGroup} and its other ` +
+          "sandboxes are not affected. The next run creates a new sandbox.",
+      },
+      confirm,
+    );
+    if (choice !== confirm) return;
+    const deleted = await enqueue(() => createRunner(context, settings).resetReusable());
+    if (deleted) await afterSandboxesDeleted(context, [deleted]);
     void vscode.window.showInformationMessage(
-      deleted ? `Deleted sandbox ${deleted}.` : "There is no reused sandbox for this workspace.",
+      deleted ? `Deleted sandbox ${deleted}.` : "This workspace has no sandbox to delete.",
     );
   } catch (err) {
     await reportError(err);
+  }
+}
+
+// ── Cleaning up the group ───────────────────────────────────────────────────
+
+async function cleanUpCommand(context: vscode.ExtensionContext): Promise<void> {
+  try {
+    const settings = requireGroupSettings();
+    const client = getClient(settings);
+    const sandboxes = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `Listing sandboxes in ${settings.sandboxGroup}…` },
+      async () => {
+        const all: Sandbox[] = [];
+        for await (const sandbox of client.sandboxes.list()) all.push(sandbox);
+        return all;
+      },
+    );
+    if (!sandboxes.length) {
+      void vscode.window.showInformationMessage(`There are no sandboxes in ${settings.sandboxGroup}.`);
+      return;
+    }
+
+    const currentKey = storeKey(settings);
+    const candidates = cleanupCandidates(sandboxes, {
+      currentId: context.workspaceState.get<string>(currentKey),
+      known: knownSandboxes(context),
+      now: Date.now(),
+    });
+    type Item = vscode.QuickPickItem & { candidate?: CleanupCandidate };
+    const toItem = (c: CleanupCandidate): Item => ({
+      label: c.label,
+      description: c.description,
+      detail: c.detail,
+      picked: c.suggested,
+      candidate: c,
+    });
+    const ours = candidates.filter((c) => c.ours);
+    const others = candidates.filter((c) => !c.ours);
+    const items: Item[] = [
+      ...(ours.length ? [{ label: "Created by ACA Sandbox Runner", kind: vscode.QuickPickItemKind.Separator }] : []),
+      ...ours.map(toItem),
+      ...(others.length
+        ? [{ label: "Not created by this extension (may belong to other apps or people)", kind: vscode.QuickPickItemKind.Separator }]
+        : []),
+      ...others.map(toItem),
+    ];
+    const suggested = candidates.filter((c) => c.suggested).length;
+    const picked = await vscode.window.showQuickPick(items, {
+      canPickMany: true,
+      matchOnDescription: true,
+      matchOnDetail: true,
+      title: `Delete sandboxes in ${settings.sandboxGroup} (${sandboxes.length} in total)`,
+      placeHolder: suggested
+        ? `${suggested} pre-selected: stopped, created by this extension, not used by any workspace on this machine`
+        : "Nothing is pre-selected. Pick the sandboxes to delete.",
+    });
+    const chosen = (picked ?? []).flatMap((item) => (item.candidate ? [item.candidate] : []));
+    if (!chosen.length) return;
+
+    const { message, detail } = deletionWarning(chosen);
+    const confirm = chosen.length === 1 ? "Delete Sandbox" : `Delete ${chosen.length} Sandboxes`;
+    if ((await vscode.window.showWarningMessage(message, { modal: true, detail }, confirm)) !== confirm) return;
+
+    const results = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `Deleting ${chosen.length} sandbox${chosen.length === 1 ? "" : "es"}…` },
+      // Queued, so this workspace's sandbox isn't deleted in the middle of a run.
+      () =>
+        enqueue(() =>
+          Promise.all(
+            chosen.map(async (c) => {
+              try {
+                await client.sandboxes.delete(c.id);
+              } catch (err) {
+                if (!isNotFound(err)) return { id: c.id, error: errorMessage(err) };
+              }
+              return { id: c.id, error: undefined };
+            }),
+          ),
+        ),
+    );
+    const deleted = results.filter((r) => !r.error).map((r) => r.id);
+    const failed = results.filter((r) => r.error);
+    if (deleted.includes(context.workspaceState.get<string>(currentKey) ?? "")) {
+      await context.workspaceState.update(currentKey, undefined);
+    }
+    deleted.forEach((id) => log(`Deleted sandbox ${id}.`));
+    failed.forEach((r) => log(`Could not delete sandbox ${r.id}: ${r.error}`));
+    await afterSandboxesDeleted(context, deleted);
+
+    if (failed.length) {
+      const choice = await vscode.window.showErrorMessage(
+        `Deleted ${deleted.length} of ${chosen.length} sandboxes. ${failed.length} could not be deleted: ${failed[0].error}`,
+        "Show Output",
+      );
+      if (choice) output.show(true);
+    } else {
+      void vscode.window.showInformationMessage(`Deleted ${deleted.length} sandbox${deleted.length === 1 ? "" : "es"}.`);
+    }
+  } catch (err) {
+    await reportError(err);
+  }
+}
+
+/** Stops port forwards to deleted sandboxes and forgets them. */
+async function afterSandboxesDeleted(context: vscode.ExtensionContext, ids: readonly string[]): Promise<void> {
+  const gone = new Set(ids);
+  for (const [port, forward] of [...forwards]) {
+    if (gone.has(forward.sandboxId)) await stopForward(port);
+  }
+  await updateKnownSandboxes(context, (known) => ids.forEach((id) => delete known[id]));
+  updateStatus(context);
+  sandboxFiles.refresh();
+}
+
+// ── Which workspace on this machine reuses which sandbox ────────────────────
+// Kept in global state so cleanup can tell sandboxes other workspaces still use from forgotten ones.
+// Best effort: windows don't see each other's writes until they reload this state.
+
+const KNOWN_SANDBOXES_KEY = "acaSandbox.knownSandboxes";
+
+function knownSandboxes(context: vscode.ExtensionContext): Record<string, KnownSandbox> {
+  return { ...context.globalState.get<Record<string, KnownSandbox>>(KNOWN_SANDBOXES_KEY) };
+}
+
+async function updateKnownSandboxes(
+  context: vscode.ExtensionContext,
+  change: (known: Record<string, KnownSandbox>) => void,
+): Promise<void> {
+  const known = knownSandboxes(context);
+  change(known);
+  await context.globalState.update(KNOWN_SANDBOXES_KEY, known);
+}
+
+function workspaceLabel(): string {
+  return vscode.workspace.name ?? "a window without a folder";
+}
+
+/** Records this workspace's sandbox (also one remembered before the record existed). */
+async function registerCurrentSandbox(context: vscode.ExtensionContext): Promise<void> {
+  const settings = readGroupSettings();
+  if (missingGroupSettings(settings).length) return;
+  const id = context.workspaceState.get<string>(storeKey(settings));
+  if (id && knownSandboxes(context)[id]?.workspace !== workspaceLabel()) {
+    await updateKnownSandboxes(context, (known) => {
+      known[id] = { workspace: workspaceLabel(), since: new Date().toISOString() };
+    });
   }
 }
 
@@ -382,7 +550,8 @@ async function menuCommand(): Promise<void> {
     ...(forwards.size ? [{ label: "$(debug-disconnect) Stop Port Forwarding…", command: "acaSandbox.stopPortForward" }] : []),
     { label: "$(output) Show Output", command: "acaSandbox.showOutput" },
     { label: "$(cloud) Select Sandbox Group…", command: "acaSandbox.configure" },
-    { label: "$(trash) Delete Reused Sandbox", command: "acaSandbox.resetSandbox" },
+    { label: "$(trash) Delete This Workspace's Sandbox…", command: "acaSandbox.resetSandbox" },
+    { label: "$(clear-all) Clean Up Sandboxes in Group…", command: "acaSandbox.cleanUp" },
   ];
   const picked = await vscode.window.showQuickPick(items, { title: "ACA Sandbox" });
   if (picked) await vscode.commands.executeCommand(picked.command);
@@ -459,7 +628,14 @@ function createRunner(context: vscode.ExtensionContext, settings: GroupSettings)
     execStream,
     store: {
       get: () => context.workspaceState.get<string>(key),
-      set: (id) => Promise.resolve(context.workspaceState.update(key, id)),
+      set: async (id) => {
+        const previous = context.workspaceState.get<string>(key);
+        await context.workspaceState.update(key, id);
+        await updateKnownSandboxes(context, (known) => {
+          if (previous && previous !== id) delete known[previous];
+          if (id) known[id] = { workspace: workspaceLabel(), since: new Date().toISOString() };
+        });
+      },
     },
     log,
   });

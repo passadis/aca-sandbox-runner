@@ -40,6 +40,7 @@ Always run `npm run check && npm test` after changes.
 | `src/sandboxFsProvider.ts` | `acasandbox:` `FileSystemProvider` (thin adapter: `vscode.FileSystemError`, change events, refresh) | yes |
 | `scripts/live-files.mts` | live test of `SandboxFileSystem` (same env vars as live-smoke); creates, stops and deletes a sandbox | no |
 | `scripts/live-smoke.mts` | live test against a real group (env `ACA_SUBSCRIPTION/ACA_RESOURCE_GROUP/ACA_GROUP/ACA_REGION`; `--buffered`, `--keep`); creates and deletes a sandbox | no |
+| `src/cleanup.ts` | "Clean Up Sandboxes": classify a group's sandboxes (ours = `SANDBOX_LABELS`, this workspace, used by another workspace), what to pre-select, warning text | no |
 | `src/runners.ts`, `src/format.ts` | pure helpers | no |
 
 Keep the core logic free of `vscode` imports so it stays unit-testable with the fake API in
@@ -115,6 +116,14 @@ with `Authorization: Bearer <DATA_PLANE_SCOPE token>`. JSON text frames, envelop
   `deleteFile` of a non-empty folder needs `recursive: true` (else 400).
 - No rename, copy or change notifications. ~50 ms per call; a 5 MB file round-trips in under a second.
 - Sandboxes run as root (`/root` is home).
+
+## Sandbox listing facts (2026-12-03)
+
+- `sandboxes.list()` returns full `Sandbox` objects: `labels`, `state`, `createdAt`, `stateDetails {stoppedReason, stoppedAt}`,
+  `lifecycle {autoSuspend, autoDelete {enabled, deleteIntervalInDays}}`, `coldStorageSizeInMb`, `ports`. Our sandboxes carry
+  `SANDBOX_LABELS` (`createdBy: aca-sandbox-runner`); other apps' sandboxes may share the group, so never delete by default
+  anything without that label.
+- Which workspace reuses which sandbox is recorded in `globalState["acaSandbox.knownSandboxes"]` (machine-wide, best effort).
 
 ## Roadmap ideas
 

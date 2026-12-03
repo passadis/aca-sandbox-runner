@@ -15,6 +15,7 @@ Run code — your own snippets or code written by an AI agent — in an isolated
 - **Reuse or ephemeral** — keep one warm sandbox per workspace (fast, keeps installed packages), or create and delete a fresh one for every run.
 - **Stopped sandboxes resume automatically**, and a deleted sandbox is replaced transparently.
 - **Choose Public Disk Image** — pick from the images available in your sandbox group.
+- **Clean Up Sandboxes in Group** — lists every sandbox in the group with its state, how long it has been stopped, labels, exposed ports and stored size, and deletes the ones you pick. Only stopped sandboxes this extension created and no workspace on this machine uses are pre-selected; sandboxes created by other apps or people are listed separately, never pre-selected, and get an extra warning.
 - **Status bar menu** — click the ☁ item for all sandbox actions.
 
 ## Getting started
@@ -43,7 +44,7 @@ You can still enter the four values yourself with **ACA Sandbox: Enter Sandbox G
 
 ## Cost and safety
 
-Sandboxes are billable Azure resources in your subscription. In `reuse` mode the sandbox is left in place between runs; use **ACA Sandbox: Delete Reused Sandbox** when you're done. Sandboxes don't see your local files — only the code you send, and files you save or drag into a sandbox folder. The terminal, sandbox files and forwarded ports always use the workspace's reused sandbox, also in `ephemeral` mode.
+Sandboxes are billable Azure resources in your subscription. In `reuse` mode the sandbox is left in place between runs (it suspends when idle, but its disk is still stored); use **ACA Sandbox: Delete This Workspace's Sandbox** when you're done, or **Clean Up Sandboxes in Group** to remove leftovers from other workspaces and machines. Both ask before deleting, and neither deletes the sandbox group itself. Sandboxes don't see your local files — only the code you send, and files you save or drag into a sandbox folder. The terminal, sandbox files and forwarded ports always use the workspace's reused sandbox, also in `ephemeral` mode.
 
 ### Sandbox files: good to know
 

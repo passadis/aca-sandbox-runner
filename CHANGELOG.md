@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 (preview)
+
+- **Clean Up Sandboxes in Group…**: lists every sandbox in the group (state, stopped since, labels,
+  ports, stored size, auto-delete policy) and deletes the ones you pick. Pre-selects only stopped
+  sandboxes this extension created that no workspace on this machine uses. Sandboxes from other apps
+  or people are listed separately, never pre-selected, and get an extra warning before deletion.
+- **Delete This Workspace's Sandbox…** (was "Delete Reused Sandbox") now asks for confirmation and
+  says that only this one sandbox is deleted, not the group.
+- Deleting a sandbox also stops port forwards to it and refreshes sandbox folders in the Explorer.
+
 ## 0.3.0 (preview)
 
 - **Open Sandbox Files in Explorer**: shows a sandbox folder (`acasandbox:/…`) in the Explorer.
