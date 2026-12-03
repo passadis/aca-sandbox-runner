@@ -6,6 +6,21 @@ import { ExecStreamStartError, type ExecStreamer } from "../src/execStream";
 import { buildRunCommand, shellQuote, snippetPath, truncate } from "../src/runners";
 import { formatForModel, formatForOutputPanel } from "../src/format";
 
+/**
+ * A stream that never finishes on its own and rejects once `signal` aborts. It holds a ref'd timer
+ * meanwhile, like a real open socket: `AbortSignal.timeout()` timers are unref'd, so without one the
+ * event loop can drain before the timeout fires and node:test cancels the test (seen on CI).
+ */
+function hangUntilAborted(signal: AbortSignal | undefined): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    const keepAlive = setInterval(() => undefined, 1000);
+    signal?.addEventListener("abort", () => {
+      clearInterval(keepAlive);
+      reject(signal.reason);
+    }, { once: true });
+  });
+}
+
 const settings: RunnerSettings = {
   diskImage: "ubuntu",
   cpu: "1000m",
@@ -223,8 +238,7 @@ describe("SandboxRunner streaming", () => {
 
   it("kills the remote process and reports a timeout when the run exceeds execTimeout", async () => {
     const fake = new FakeApi();
-    const hang: ExecStreamer = (_id, req) =>
-      new Promise((_resolve, reject) => req.signal?.addEventListener("abort", () => reject(req.signal?.reason)));
+    const hang: ExecStreamer = (_id, req) => hangUntilAborted(req.signal);
     const { runner } = makeRunner(fake, undefined, hang);
     await assert.rejects(
       runner.run({ languageId: "python", code: "x" }, { ...streaming, execTimeoutMs: 20 }),
@@ -236,11 +250,11 @@ describe("SandboxRunner streaming", () => {
   it("kills the remote process when the user cancels, and rethrows the cancellation", async () => {
     const fake = new FakeApi();
     const abort = new AbortController();
-    const hang: ExecStreamer = (_id, req) =>
-      new Promise((_resolve, reject) => {
-        req.signal?.addEventListener("abort", () => reject(req.signal?.reason));
-        abort.abort(new Error("Cancelled by user."));
-      });
+    const hang: ExecStreamer = (_id, req) => {
+      const pending = hangUntilAborted(req.signal);
+      abort.abort(new Error("Cancelled by user."));
+      return pending;
+    };
     const { runner } = makeRunner(fake, undefined, hang);
     await assert.rejects(runner.run({ languageId: "python", code: "x", signal: abort.signal }, streaming), /Cancelled by user/);
     assert.ok(fake.calls.some((c) => c.includes("pgrep -f '[s]nippet-run1\\.py'")));
