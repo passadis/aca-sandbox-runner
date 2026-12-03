@@ -11,3 +11,4 @@ CLAUDE.md
 *.vsix
 samples/**
 scripts/**
+media/*.svg

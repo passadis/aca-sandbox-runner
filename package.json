@@ -3,8 +3,9 @@
   "displayName": "ACA Sandbox Runner",
   "description": "Run code (and AI-generated code) in isolated Azure Container Apps Sandboxes instead of on your machine. Includes a Copilot agent tool.",
   "version": "0.1.0",
-  "publisher": "your-publisher-id",
+  "publisher": "KonstantinosPassadis",
   "license": "MIT",
+  "icon": "media/icon.png",
   "preview": true,
   "engines": {
     "vscode": "^1.101.0"
@@ -24,8 +25,12 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/your-github-user/aca-sandbox-runner"
+    "url": "https://github.com/passadis/aca-sandbox-runner.git"
   },
+  "bugs": {
+    "url": "https://github.com/passadis/aca-sandbox-runner/issues"
+  },
+  "homepage": "https://github.com/passadis/aca-sandbox-runner#readme",
   "main": "./dist/extension.js",
   "activationEvents": [
     "onStartupFinished"

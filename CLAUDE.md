@@ -86,6 +86,6 @@ with `Authorization: Bearer <DATA_PLANE_SCOPE token>`. JSON text frames, envelop
 
 ## Publishing checklist
 
-- Replace `publisher` and `repository.url` in package.json; add a 128×128 PNG `icon`.
+- Publisher `KonstantinosPassadis` (unverified until the account has ~6 months of Marketplace history), repo github.com/passadis/aca-sandbox-runner, icon `media/icon.png` (256×256; SVGs are excluded from the package).
 - `npx vsce login <publisher>` with an Azure DevOps PAT (Marketplace → Manage scope), then `npm run publish`.
 - Also publish to Open VSX (`npx ovsx publish`) for Cursor/VSCodium users.
