@@ -36,6 +36,9 @@ Always run `npm run check && npm test` after changes.
 | `src/portForward.ts` | local TCP listener, one SDK `startPortForward` tunnel per connection | no |
 | `src/groupCommands.ts` | Select/create group, grant access, manual entry | yes |
 | `src/terminal.ts` | `Pseudoterminal` bridged to a tty `ExecSession` | yes |
+| `src/sandboxFs.ts` | file system core: stat/list/read/write/mkdir/delete over the file API, rename/copy via `exec`, symlink typing, resume-and-retry, error mapping | no |
+| `src/sandboxFsProvider.ts` | `acasandbox:` `FileSystemProvider` (thin adapter: `vscode.FileSystemError`, change events, refresh) | yes |
+| `scripts/live-files.mts` | live test of `SandboxFileSystem` (same env vars as live-smoke); creates, stops and deletes a sandbox | no |
 | `scripts/live-smoke.mts` | live test against a real group (env `ACA_SUBSCRIPTION/ACA_RESOURCE_GROUP/ACA_GROUP/ACA_REGION`; `--buffered`, `--keep`); creates and deletes a sandbox | no |
 | `src/runners.ts`, `src/format.ts` | pure helpers | no |
 
@@ -99,12 +102,26 @@ with `Authorization: Bearer <DATA_PLANE_SCOPE token>`. JSON text frames, envelop
   `containerApps.sandboxes.createGroup`: it prompts for subscription/name/RG/region, returns nothing, and does
   **not** assign the data-plane role (unlike `aca sandboxgroup create`), hence our "Grant Me Access" step.
 
+## File API facts (probed live, 2026-12-03)
+
+- `getFileInfo`/`listFiles` → `FileInfo {name, path, size, mode, isDirectory, isSymlink, symlinkTarget?, modifiedTime}`.
+  `mode` is permission bits only (`0o755` = 493); `modifiedTime` is **seconds**; symlinks are **not followed**
+  (`/bin`, `/lib` are links on ubuntu). `getFileInfo("/")` → 400. `listFiles` on a file → 400 "not a directory".
+- `readFile` → `{ readableStreamBody }` in Node (collect it); it follows symlinks. Its errors have **no code**:
+  400 for a directory, 404 for a missing file *or* a deleted sandbox, 409 for a stopped one.
+- Errors with codes: missing path 404 `FileNotFound`; existing path on `createDirectory` 409 `Conflict`;
+  stopped sandbox 409 `SandboxNotRunning`; deleted sandbox 404 `SandboxNotFound`. File calls do **not** resume
+  a stopped sandbox. `writeFile` without `createDirs` into a missing folder → 404; onto a folder → 400.
+  `deleteFile` of a non-empty folder needs `recursive: true` (else 400).
+- No rename, copy or change notifications. ~50 ms per call; a 5 MB file round-trips in under a second.
+- Sandboxes run as root (`/root` is home).
+
 ## Roadmap ideas
 
-1. Sandbox file explorer: a `FileSystemProvider` (`acasandbox://<id>/path`) over list/read/write/deleteFile.
-2. Set an auto-suspend lifecycle policy on the reused sandbox (`setLifecyclePolicy`).
-3. Upload the whole workspace folder (respecting .gitignore) and run tests in the sandbox.
-4. Reuse port-forward tunnels (each new connection costs ~1s today).
+1. Set an auto-suspend lifecycle policy on the reused sandbox (`setLifecyclePolicy`).
+2. Upload the whole workspace folder (respecting .gitignore) and run tests in the sandbox.
+3. Reuse port-forward tunnels (each new connection costs ~1s today).
+4. Sandbox files: "Open Terminal Here" on a sandbox folder; download a file or folder to the local machine.
 
 ## Publishing checklist
 

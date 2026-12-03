@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (preview)
+
+- **Open Sandbox Files in Explorer**: shows a sandbox folder (`acasandbox:/…`) in the Explorer.
+  Open, edit and save files in place; create, rename, copy and delete files and folders; drag
+  files in to upload them. Symlinks such as `/bin` show as the folders they point to.
+- The Explorer refreshes sandbox folders after runs and when a sandbox terminal closes; **Refresh
+  Sandbox Files** does it on demand.
+- A suspended sandbox is resumed by the first file operation, as for runs and terminals.
+
 ## 0.2.0 (preview)
 
 - **Select Sandbox Group…** replaces typing four values: pick your subscription and sandbox group

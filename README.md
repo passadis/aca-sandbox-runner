@@ -9,6 +9,7 @@ Run code — your own snippets or code written by an AI agent — in an isolated
 - **Run Selection or File in Sandbox** — select code (or nothing, to run the whole file) and press `Ctrl+Alt+Shift+R` (`Cmd+Alt+Shift+R` on macOS), use the editor context menu, or the Run button in the editor title bar. Output streams live into the **ACA Sandbox** output panel as your code produces it, followed by the exit code and timing.
 - **Cancel or time out cleanly** — cancelling a run (or hitting `acaSandbox.execTimeoutSeconds`) stops the process and everything it started inside the sandbox.
 - **Open Terminal in Sandbox** — a real interactive shell (colors, resizing, Ctrl-C) inside the sandbox, right in VS Code's terminal panel. Also available as the **ACA Sandbox** terminal profile.
+- **Open Sandbox Files in Explorer** — browse the sandbox's file system in the Explorer next to your own files: open, edit and save files in place, create, rename, copy and delete files and folders, and drag files in from your machine to upload them. Pick `/root`, the folder where snippets are uploaded, `/`, or any other folder. Use **Refresh Sandbox Files** (Explorer context menu) to see changes made by running code; the Explorer refreshes on its own after runs and when a sandbox terminal closes.
 - **Open Sandbox Port in Browser** — start a web app in the sandbox (for example `python3 -m http.server 8000` in the sandbox terminal) and open it on `http://localhost:<port>`. Each new connection takes about a second to set up, so the first page load is slower than local.
 - **Copilot agent tool** — `#acaSandbox` lets Copilot (agent mode) run code it wrote in your sandbox. Every run asks for confirmation first.
 - **Reuse or ephemeral** — keep one warm sandbox per workspace (fast, keeps installed packages), or create and delete a fresh one for every run.
@@ -42,7 +43,14 @@ You can still enter the four values yourself with **ACA Sandbox: Enter Sandbox G
 
 ## Cost and safety
 
-Sandboxes are billable Azure resources in your subscription. In `reuse` mode the sandbox is left in place between runs; use **ACA Sandbox: Delete Reused Sandbox** when you're done. Sandboxes don't see your local files — only the code you send. The terminal and forwarded ports always use the workspace's reused sandbox, also in `ephemeral` mode.
+Sandboxes are billable Azure resources in your subscription. In `reuse` mode the sandbox is left in place between runs; use **ACA Sandbox: Delete Reused Sandbox** when you're done. Sandboxes don't see your local files — only the code you send, and files you save or drag into a sandbox folder. The terminal, sandbox files and forwarded ports always use the workspace's reused sandbox, also in `ephemeral` mode.
+
+### Sandbox files: good to know
+
+- Adding a sandbox folder to a window that has one folder open turns it into a multi-root (untitled) workspace, and VS Code restarts extensions once. Save the workspace to keep the sandbox folder.
+- Every file operation is a network call (about 50 ms). Browsing is quick, but very large folders are slow to list.
+- VS Code's Quick Open (`Ctrl+P`) and Find in Files don't search custom file systems like this one. Use `grep` or `find` in the sandbox terminal instead.
+- If the sandbox has suspended, the first file operation resumes it. If it was deleted, a new one is created, and its folders start out empty.
 
 ## Development
 
