@@ -64,6 +64,9 @@ export interface ServiceDeps {
   newRunId?: () => string;
 }
 
+/** Labels on every sandbox this extension creates (used to recognize them when cleaning up). */
+export const SANDBOX_LABELS: Readonly<Record<string, string>> = { createdBy: "aca-sandbox-runner" };
+
 const RESUMABLE: ReadonlySet<SandboxState> = new Set(["Stopped", "Idle"]);
 const TRANSITIONAL: ReadonlySet<SandboxState> = new Set(["Creating", "Stopping"]);
 const POLL_INTERVAL_MS = 2000;
@@ -241,7 +244,7 @@ export class SandboxRunner {
       {
         sourcesRef: { diskImage: { name: settings.diskImage, isPublic: true } },
         resources: { cpu: settings.cpu, memory: settings.memory },
-        labels: { createdBy: "aca-sandbox-runner" },
+        labels: { ...SANDBOX_LABELS },
       },
       { abortSignal: signal },
     );
