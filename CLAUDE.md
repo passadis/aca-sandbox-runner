@@ -14,6 +14,14 @@ language model tool) inside an **Azure Container Apps Sandbox**.
 
 Always run `npm run check && npm test` after changes.
 
+## Git workflow (enforced by repository rulesets)
+
+- `master` is protected: no direct pushes, force-pushes or deletion. Work on a branch, open a PR
+  (`gh pr create`), and squash-merge once the CI check `build` passes. Merged branches are auto-deleted.
+- `v*` tags are admin-only and trigger `.github/workflows/publish.yml`, so never create or push one
+  unless the user explicitly asks to release.
+- Secret scanning push protection is on: pushes containing credentials are rejected.
+
 ## Architecture
 
 | File | Role | Imports `vscode`? |
@@ -87,5 +95,9 @@ with `Authorization: Bearer <DATA_PLANE_SCOPE token>`. JSON text frames, envelop
 ## Publishing checklist
 
 - Publisher `KonstantinosPassadis` (unverified until the account has ~6 months of Marketplace history), repo github.com/passadis/aca-sandbox-runner, icon `media/icon.png` (256×256; SVGs are excluded from the package).
-- `npx vsce login <publisher>` with an Azure DevOps PAT (Marketplace → Manage scope), then `npm run publish`.
+- Release: bump `version` in package.json and CHANGELOG via PR, then push tag `vX.Y.Z` on master.
+  `publish.yml` checks tag = version, runs check/test, packages and runs `vsce publish --oidc`
+  (Marketplace Trusted Publishing: policy for this repo + `.github/workflows/publish.yml`, no
+  environment). Do not use PATs: global Azure DevOps PATs were retired on 2026-12-01.
+- Fallback: upload the `.vsix` by hand at marketplace.visualstudio.com/manage.
 - Also publish to Open VSX (`npx ovsx publish`) for Cursor/VSCodium users.
