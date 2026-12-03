@@ -39,6 +39,7 @@ export function readRunnerSettings(): RunnerSettings {
     readyTimeoutMs: c.get<number>("readyTimeoutSeconds", 180) * 1000,
     execTimeoutMs: c.get<number>("execTimeoutSeconds", 120) * 1000,
     runners: c.get<Record<string, string>>("runners", {}),
+    streamOutput: c.get<boolean>("streamOutput", true),
   };
 }
 

@@ -11,6 +11,10 @@ export function formatForOutputPanel(languageId: string, outcome: RunOutcome): s
     `${status} ${languageId} · sandbox ${outcome.sandboxId}${outcome.createdSandbox ? " (new)" : ""} · ` +
       `${outcome.executionTimeMs} ms · exit ${outcome.exitCode}`,
   ];
+  if (outcome.streamed) {
+    // The output was already written to the panel as it arrived.
+    return lines[0];
+  }
   if (outcome.stdout) {
     lines.push("── stdout ──", truncate(outcome.stdout.replace(/\n$/, ""), OUTPUT_PANEL_LIMIT));
   }

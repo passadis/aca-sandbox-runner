@@ -6,7 +6,8 @@ Run code — your own snippets or code written by an AI agent — in an isolated
 
 ## Features
 
-- **Run Selection or File in Sandbox** — select code (or nothing, to run the whole file) and press `Ctrl+Alt+Shift+R` (`Cmd+Alt+Shift+R` on macOS), use the editor context menu, or the Run button in the editor title bar. Output, stderr, exit code and timing appear in the **ACA Sandbox** output panel.
+- **Run Selection or File in Sandbox** — select code (or nothing, to run the whole file) and press `Ctrl+Alt+Shift+R` (`Cmd+Alt+Shift+R` on macOS), use the editor context menu, or the Run button in the editor title bar. Output streams live into the **ACA Sandbox** output panel as your code produces it, followed by the exit code and timing.
+- **Cancel or time out cleanly** — cancelling a run (or hitting `acaSandbox.execTimeoutSeconds`) stops the process and everything it started inside the sandbox.
 - **Copilot agent tool** — `#acaSandbox` lets Copilot (agent mode) run code it wrote in your sandbox. Every run asks for confirmation first.
 - **Reuse or ephemeral** — keep one warm sandbox per workspace (fast, keeps installed packages), or create and delete a fresh one for every run.
 - **Stopped sandboxes resume automatically**, and a deleted sandbox is replaced transparently.
@@ -37,7 +38,8 @@ Then run **ACA Sandbox: Configure Sandbox Group** from the Command Palette.
 | `acaSandbox.auth` | `azureCli` | `azureCli` (Azure CLI / azd) or `vscode` (experimental). |
 | `acaSandbox.diskImage` | `ubuntu` | Public disk image for new sandboxes. Must include your interpreters. |
 | `acaSandbox.sandboxMode` | `reuse` | `reuse` or `ephemeral`. |
-| `acaSandbox.runners` | python, node, bash… | Command per language ID; `{file}` is the uploaded snippet path. |
+| `acaSandbox.runners` | python, node, bash… | Command per language ID; `{file}` is the uploaded snippet path. The `ubuntu` image ships `python3` and `bash` but not `node`. |
+| `acaSandbox.streamOutput` | `true` | Stream output live. Falls back to showing output at the end if the stream can't be opened. |
 | `acaSandbox.cpu` / `memory` | `1000m` / `2048Mi` | Resources for new sandboxes. |
 | `acaSandbox.readyTimeoutSeconds` / `execTimeoutSeconds` | 180 / 120 | Timeouts. |
 

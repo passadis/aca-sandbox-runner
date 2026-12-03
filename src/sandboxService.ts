@@ -7,7 +7,8 @@ import type {
   SandboxesOperations,
   SandboxState,
 } from "@azure/containerapps-sandbox";
-import { buildRunCommand, SNIPPET_DIR, snippetPath } from "./runners";
+import { ExecStreamStartError, type ExecStreamer, type OutputListener } from "./execStream";
+import { buildRunCommand, shellQuote, SNIPPET_DIR, snippetPath } from "./runners";
 
 /** The subset of the SDK's `sandboxes` operations this extension uses. */
 export type SandboxApi = Pick<
@@ -29,12 +30,16 @@ export interface RunnerSettings {
   readyTimeoutMs: number;
   execTimeoutMs: number;
   runners: Record<string, string>;
+  /** Stream output live over the exec WebSocket (falls back to `exec` if the stream can't start). */
+  streamOutput: boolean;
 }
 
 export interface RunRequest {
   languageId: string;
   code: string;
   signal?: AbortSignal;
+  /** Receives output chunks as they arrive (only when the run is streamed). */
+  onOutput?: OutputListener;
 }
 
 export interface RunOutcome extends ExecResult {
@@ -42,6 +47,8 @@ export interface RunOutcome extends ExecResult {
   command: string;
   /** True when the sandbox was created for this run. */
   createdSandbox: boolean;
+  /** True when output was delivered live through `onOutput`. */
+  streamed: boolean;
 }
 
 export type Logger = (message: string) => void;
@@ -50,6 +57,8 @@ export interface ServiceDeps {
   api: SandboxApi;
   store: SandboxIdStore;
   log: Logger;
+  /** Live-streaming exec. When absent, runs always use the request/response `exec`. */
+  execStream?: ExecStreamer;
   /** Injectable for tests. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   newRunId?: () => string;
@@ -63,6 +72,7 @@ export class SandboxRunner {
   private readonly api: SandboxApi;
   private readonly store: SandboxIdStore;
   private readonly log: Logger;
+  private readonly execStream?: ExecStreamer;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly newRunId: () => string;
 
@@ -70,6 +80,7 @@ export class SandboxRunner {
     this.api = deps.api;
     this.store = deps.store;
     this.log = deps.log;
+    this.execStream = deps.execStream;
     this.sleep = deps.sleep ?? defaultSleep;
     this.newRunId = deps.newRunId ?? (() => crypto.randomUUID().slice(0, 8));
   }
@@ -93,12 +104,22 @@ export class SandboxRunner {
 
       this.log(`Running: ${command}`);
       const execSignal = combineSignals(request.signal, AbortSignal.timeout(settings.execTimeoutMs));
-      const result = await this.api.exec(
-        sandbox.id,
-        { command, workingDirectory: SNIPPET_DIR },
-        { abortSignal: execSignal },
-      );
-      return { ...result, sandboxId: sandbox.id, command, createdSandbox: created };
+      try {
+        const { result, streamed } = await this.execute(sandbox.id, command, settings, request, execSignal);
+        return { ...result, sandboxId: sandbox.id, command, createdSandbox: created, streamed };
+      } catch (err) {
+        if (!execSignal.aborted) {
+          throw err;
+        }
+        // Dropping the connection does not stop the remote process, so kill it explicitly.
+        if (settings.mode === "reuse") {
+          await this.killSnippet(sandbox.id, filePath);
+        }
+        if (!request.signal?.aborted) {
+          throw new Error(`The run exceeded the ${Math.round(settings.execTimeoutMs / 1000)}s execution timeout.`);
+        }
+        throw err;
+      }
     } finally {
       if (settings.mode === "ephemeral") {
         this.log(`Deleting ephemeral sandbox ${sandbox.id}`);
@@ -106,6 +127,51 @@ export class SandboxRunner {
           this.log(`Warning: failed to delete sandbox ${sandbox.id}: ${errorMessage(err)}`);
         });
       }
+    }
+  }
+
+  private async execute(
+    sandboxId: string,
+    command: string,
+    settings: RunnerSettings,
+    request: RunRequest,
+    signal: AbortSignal,
+  ): Promise<{ result: ExecResult; streamed: boolean }> {
+    if (settings.streamOutput && this.execStream) {
+      try {
+        const result = await this.execStream(sandboxId, {
+          command,
+          workingDirectory: SNIPPET_DIR,
+          signal,
+          onOutput: request.onOutput,
+        });
+        return { result, streamed: true };
+      } catch (err) {
+        if (!(err instanceof ExecStreamStartError) || signal.aborted) {
+          throw err;
+        }
+        // Nothing ran yet, so it's safe to retry without streaming.
+        this.log(`Live output unavailable (${err.message}); falling back to buffered exec.`);
+      }
+    }
+    const result = await this.api.exec(
+      sandboxId,
+      { command, workingDirectory: SNIPPET_DIR },
+      { abortSignal: signal },
+    );
+    return { result, streamed: false };
+  }
+
+  /** Best-effort kill of a cancelled or timed-out snippet (matched by its unique file path). */
+  private async killSnippet(sandboxId: string, filePath: string): Promise<void> {
+    const name = filePath.slice(filePath.lastIndexOf("/") + 1);
+    try {
+      await this.api.exec(sandboxId, { command: killTreeCommand(name) }, {
+        abortSignal: AbortSignal.timeout(15_000),
+      });
+      this.log(`Stopped the remote process for ${name}.`);
+    } catch (err) {
+      this.log(`Warning: could not stop the remote process for ${name}: ${errorMessage(err)}`);
     }
   }
 
@@ -204,6 +270,22 @@ export class SandboxRunner {
       await this.sleep(POLL_INTERVAL_MS, signal);
     }
   }
+}
+
+/**
+ * Shell command that SIGKILLs every process whose command line mentions `fileName`, together with
+ * all of its descendants. Killing only the matches (plain `pkill -f`) orphans their children:
+ * observed live, `bash snippet.sh` died but its `sleep` kept running. The tree is collected
+ * before anything is killed, because orphans get reparented and can no longer be found.
+ * The `[s]nippet-…` pattern matches the snippet but not the shell running this command.
+ */
+export function killTreeCommand(fileName: string): string {
+  const pattern = `[${fileName[0]}]${fileName.slice(1).replace(/[.]/g, "\\.")}`;
+  return (
+    `tree() { for c in $(pgrep -P "$1"); do tree "$c"; done; echo "$1"; }; ` +
+    `pids=$(for p in $(pgrep -f ${shellQuote(pattern)}); do tree "$p"; done); ` +
+    `[ -z "$pids" ] || kill -KILL $pids 2>/dev/null; true`
+  );
 }
 
 export function isNotFound(err: unknown): boolean {

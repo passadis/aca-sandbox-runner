@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Sandbox, SandboxState } from "@azure/containerapps-sandbox";
-import { type RunnerSettings, type SandboxApi, SandboxRunner } from "../src/sandboxService";
+import { killTreeCommand, type RunnerSettings, type SandboxApi, SandboxRunner } from "../src/sandboxService";
+import { ExecStreamStartError, type ExecStreamer } from "../src/execStream";
 import { buildRunCommand, shellQuote, snippetPath, truncate } from "../src/runners";
 import { formatForModel, formatForOutputPanel } from "../src/format";
 
@@ -13,6 +14,7 @@ const settings: RunnerSettings = {
   readyTimeoutMs: 60_000,
   execTimeoutMs: 10_000,
   runners: { python: "python3 {file}", shellscript: "bash {file}" },
+  streamOutput: false,
 };
 
 /** In-memory fake of the SDK's `sandboxes` operations. */
@@ -68,10 +70,11 @@ class FakeApi {
   }
 }
 
-function makeRunner(fake: FakeApi, initialId?: string) {
+function makeRunner(fake: FakeApi, initialId?: string, execStream?: ExecStreamer) {
   let stored = initialId;
   const runner = new SandboxRunner({
     api: fake.api(),
+    execStream,
     store: { get: () => stored, set: async (id) => void (stored = id) },
     log: () => undefined,
     sleep: async () => undefined,
@@ -162,6 +165,88 @@ describe("SandboxRunner", () => {
   });
 });
 
+describe("SandboxRunner streaming", () => {
+  const streaming = { ...settings, streamOutput: true };
+
+  it("streams output through onOutput and still returns the captured result", async () => {
+    const fake = new FakeApi();
+    const seen: string[] = [];
+    const streamer: ExecStreamer = async (id, req) => {
+      assert.equal(req.workingDirectory, "/tmp/aca-sandbox-runner");
+      fake.calls.push(`stream ${id} ${req.command}`);
+      req.onOutput?.("stdout", "a\n");
+      req.onOutput?.("stderr", "b\n");
+      return { exitCode: 3, stdout: "a\n", stderr: "b\n", executionTimeMs: 7 };
+    };
+    const { runner } = makeRunner(fake, undefined, streamer);
+    const outcome = await runner.run(
+      { languageId: "python", code: "x", onOutput: (s, t) => seen.push(`${s}:${t}`) },
+      streaming,
+    );
+    assert.deepEqual(seen, ["stdout:a\n", "stderr:b\n"]);
+    assert.equal(outcome.streamed, true);
+    assert.equal(outcome.exitCode, 3);
+    assert.ok(fake.calls.includes("stream sb-1 python3 /tmp/aca-sandbox-runner/snippet-run1.py"));
+    assert.ok(!fake.calls.some((c) => c.startsWith("exec")));
+  });
+
+  it("uses buffered exec when streamOutput is off", async () => {
+    const fake = new FakeApi();
+    let streamed = false;
+    const { runner } = makeRunner(fake, undefined, async () => {
+      streamed = true;
+      throw new Error("should not be called");
+    });
+    const outcome = await runner.run({ languageId: "python", code: "x" }, settings);
+    assert.equal(streamed, false);
+    assert.equal(outcome.streamed, false);
+  });
+
+  it("falls back to buffered exec when the stream cannot start", async () => {
+    const fake = new FakeApi();
+    const { runner } = makeRunner(fake, undefined, async () => {
+      throw new ExecStreamStartError("upgrade rejected", { statusCode: 400 });
+    });
+    const outcome = await runner.run({ languageId: "python", code: "x" }, streaming);
+    assert.equal(outcome.streamed, false);
+    assert.equal(outcome.stdout, "hello\n");
+  });
+
+  it("does not re-run the code when the stream fails after it started", async () => {
+    const fake = new FakeApi();
+    const { runner } = makeRunner(fake, undefined, async () => {
+      throw new Error("closed mid-run");
+    });
+    await assert.rejects(runner.run({ languageId: "python", code: "x" }, streaming), /closed mid-run/);
+    assert.ok(!fake.calls.some((c) => c.startsWith("exec")));
+  });
+
+  it("kills the remote process and reports a timeout when the run exceeds execTimeout", async () => {
+    const fake = new FakeApi();
+    const hang: ExecStreamer = (_id, req) =>
+      new Promise((_resolve, reject) => req.signal?.addEventListener("abort", () => reject(req.signal?.reason)));
+    const { runner } = makeRunner(fake, undefined, hang);
+    await assert.rejects(
+      runner.run({ languageId: "python", code: "x" }, { ...streaming, execTimeoutMs: 20 }),
+      /exceeded the 0s execution timeout/,
+    );
+    assert.ok(fake.calls.includes(`exec sb-1 ${killTreeCommand("snippet-run1.py")}`), fake.calls.join("\n"));
+  });
+
+  it("kills the remote process when the user cancels, and rethrows the cancellation", async () => {
+    const fake = new FakeApi();
+    const abort = new AbortController();
+    const hang: ExecStreamer = (_id, req) =>
+      new Promise((_resolve, reject) => {
+        req.signal?.addEventListener("abort", () => reject(req.signal?.reason));
+        abort.abort(new Error("Cancelled by user."));
+      });
+    const { runner } = makeRunner(fake, undefined, hang);
+    await assert.rejects(runner.run({ languageId: "python", code: "x", signal: abort.signal }, streaming), /Cancelled by user/);
+    assert.ok(fake.calls.some((c) => c.includes("pgrep -f '[s]nippet-run1\\.py'")));
+  });
+});
+
 describe("runners", () => {
   it("builds commands and quotes unusual paths", () => {
     assert.equal(buildRunCommand("python", "/tmp/a.py", settings.runners), "python3 /tmp/a.py");
@@ -192,12 +277,20 @@ describe("format", () => {
     sandboxId: "sb-1",
     command: "python3 x.py",
     createdSandbox: true,
+    streamed: false,
   };
 
   it("formats for the output panel", () => {
     const text = formatForOutputPanel("python", outcome);
     assert.match(text, /^✖ python · sandbox sb-1 \(new\) · 12 ms · exit 1/);
     assert.match(text, /── stdout ──\nout\n── stderr ──\nboom$/);
+  });
+
+  it("prints only the summary when the output was already streamed", () => {
+    assert.equal(
+      formatForOutputPanel("python", { ...outcome, streamed: true }),
+      "✖ python · sandbox sb-1 (new) · 12 ms · exit 1",
+    );
   });
 
   it("formats JSON for the model", () => {

@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import type { SandboxGroupClient } from "@azure/containerapps-sandbox";
-import { createGroupClient } from "./client";
+import { createGroupConnection, type GroupConnection } from "./client";
 import {
   configTarget,
   type GroupSettings,
@@ -15,7 +15,7 @@ import { errorMessage, type RunOutcome, SandboxRunner } from "./sandboxService";
 
 let output: vscode.OutputChannel;
 let statusItem: vscode.StatusBarItem;
-let cachedClient: { key: string; client: SandboxGroupClient } | undefined;
+let cachedConnection: { key: string; connection: GroupConnection } | undefined;
 /** Runs are serialized so two quick runs don't each create a "reused" sandbox. */
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -39,7 +39,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.lm.registerTool(TOOL_NAME, new RunCodeTool(runCode)),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration(SECTION)) {
-        cachedClient = undefined;
+        cachedConnection = undefined;
         void updateContextKeys();
         updateStatus(context);
       }
@@ -169,6 +169,21 @@ async function runInSandbox(
 
     output.appendLine("");
     log(`Run requested: ${languageId}, ${code.length} characters, mode=${runnerSettings.mode}`);
+    if (runnerSettings.streamOutput) {
+      output.show(true); // so live output is visible while the run is in progress
+    }
+
+    // Live output goes straight into the panel as it arrives.
+    let streamedAny = false;
+    const onOutput = (_stream: "stdout" | "stderr", text: string) => {
+      if (!streamedAny) {
+        streamedAny = true;
+        endPartialLine();
+        output.appendLine("── output ──");
+      }
+      output.append(text);
+      outputMidLine = !text.endsWith("\n");
+    };
 
     const outcome = await vscode.window.withProgress(
       {
@@ -182,7 +197,7 @@ async function runInSandbox(
           .filter((t): t is vscode.CancellationToken => t !== undefined)
           .map((t) => t.onCancellationRequested(() => abort.abort(new Error("Cancelled by user."))));
         try {
-          return await runner.run({ languageId, code, signal: abort.signal }, runnerSettings);
+          return await runner.run({ languageId, code, signal: abort.signal, onOutput }, runnerSettings);
         } finally {
           subs.forEach((s) => s.dispose());
           progress.report({ increment: 100 });
@@ -190,6 +205,7 @@ async function runInSandbox(
       },
     );
 
+    endPartialLine();
     output.appendLine(formatForOutputPanel(languageId, outcome));
     output.show(true);
     updateStatus(context);
@@ -201,10 +217,11 @@ async function runInSandbox(
 }
 
 function createRunner(context: vscode.ExtensionContext, settings: GroupSettings): SandboxRunner {
-  const client = getClient(settings);
+  const { client, execStream } = getConnection(settings);
   const key = storeKey(settings);
   return new SandboxRunner({
     api: client.sandboxes,
+    execStream,
     store: {
       get: () => context.workspaceState.get<string>(key),
       set: (id) => Promise.resolve(context.workspaceState.update(key, id)),
@@ -213,12 +230,16 @@ function createRunner(context: vscode.ExtensionContext, settings: GroupSettings)
   });
 }
 
-function getClient(settings: GroupSettings): SandboxGroupClient {
+function getConnection(settings: GroupSettings): GroupConnection {
   const key = JSON.stringify(settings);
-  if (cachedClient?.key !== key) {
-    cachedClient = { key, client: createGroupClient(settings) };
+  if (cachedConnection?.key !== key) {
+    cachedConnection = { key, connection: createGroupConnection(settings) };
   }
-  return cachedClient.client;
+  return cachedConnection.connection;
+}
+
+function getClient(settings: GroupSettings): SandboxGroupClient {
+  return getConnection(settings).client;
 }
 
 function requireGroupSettings(): GroupSettings {
@@ -245,7 +266,18 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
 
 // ── UI helpers ──────────────────────────────────────────────────────────────
 
+/** True while the panel ends in a partial line of streamed program output. */
+let outputMidLine = false;
+
+function endPartialLine(): void {
+  if (outputMidLine) {
+    output.appendLine("");
+    outputMidLine = false;
+  }
+}
+
 function log(message: string): void {
+  endPartialLine();
   output.appendLine(`[${new Date().toLocaleTimeString()}] ${message}`);
 }
 

@@ -9,3 +9,5 @@ esbuild.mjs
 CLAUDE.md
 .gitignore
 *.vsix
+samples/**
+scripts/**

@@ -3,6 +3,7 @@ import type { AccessToken, TokenCredential } from "@azure/core-auth";
 import { AzureCliCredential, AzureDeveloperCliCredential, ChainedTokenCredential } from "@azure/identity";
 import { DATA_PLANE_SCOPE, endpointForRegion, SandboxGroupClient } from "@azure/containerapps-sandbox";
 import type { GroupSettings } from "./config";
+import { createExecStreamer, type ExecStreamer } from "./execStream";
 
 /**
  * Wraps VS Code's built-in Microsoft sign-in as an Azure TokenCredential.
@@ -31,14 +32,31 @@ export function createCredential(settings: GroupSettings): TokenCredential {
   );
 }
 
-export function createGroupClient(settings: GroupSettings): SandboxGroupClient {
-  return new SandboxGroupClient(
-    createCredential(settings),
-    endpointForRegion(settings.region),
-    settings.subscriptionId,
-    settings.resourceGroup,
-    settings.sandboxGroup,
-  );
+export interface GroupConnection {
+  client: SandboxGroupClient;
+  /** Live-streaming exec over the `/exec/stream` WebSocket, sharing the client's credential. */
+  execStream: ExecStreamer;
+}
+
+export function createGroupConnection(settings: GroupSettings): GroupConnection {
+  const credential = createCredential(settings);
+  const endpoint = endpointForRegion(settings.region);
+  return {
+    client: new SandboxGroupClient(
+      credential,
+      endpoint,
+      settings.subscriptionId,
+      settings.resourceGroup,
+      settings.sandboxGroup,
+    ),
+    execStream: createExecStreamer({
+      credential,
+      endpoint,
+      subscriptionId: settings.subscriptionId,
+      resourceGroup: settings.resourceGroup,
+      sandboxGroup: settings.sandboxGroup,
+    }),
+  };
 }
 
 export { DATA_PLANE_SCOPE };

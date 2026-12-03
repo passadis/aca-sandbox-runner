@@ -22,7 +22,9 @@ Always run `npm run check && npm test` after changes.
 | `src/lmTool.ts` | `aca-sandbox_run_code` LanguageModelTool (confirmation + JSON result) | yes |
 | `src/config.ts` | reads `acaSandbox.*` settings | yes |
 | `src/client.ts` | credential (Azure CLI/azd chain, or VS Code session) + `SandboxGroupClient` | yes |
-| `src/sandboxService.ts` | **core logic**: get-or-create/resume sandbox, wait for Running, upload, exec, ephemeral cleanup | no |
+| `src/sandboxService.ts` | **core logic**: get-or-create/resume sandbox, wait for Running, upload, exec (streamed or buffered), kill on cancel/timeout, ephemeral cleanup | no |
+| `src/execStream.ts` | live-output exec over the `/exec/stream` WebSocket (`ws`) | no |
+| `scripts/live-smoke.mts` | live test against a real group (env `ACA_SUBSCRIPTION/ACA_RESOURCE_GROUP/ACA_GROUP/ACA_REGION`; `--buffered`, `--keep`); creates and deletes a sandbox | no |
 | `src/runners.ts`, `src/format.ts` | pure helpers | no |
 
 Keep the core logic free of `vscode` imports so it stays unit-testable with the fake API in
@@ -40,29 +42,47 @@ Keep the core logic free of `vscode` imports so it stays unit-testable with the 
 - States: `Running | Stopped | Idle | Creating | Stopping | StopFailed`.
 - `sandboxes.exec(id, { command, workingDirectory, environment, shell, user })` → `{ exitCode, stdout, stderr, executionTimeMs }`.
 - `sandboxes.writeFile(id, path, Uint8Array | stream, { createDirs })`, `listFiles`, `readFile`, `getFileInfo`, `deleteFile`.
-- Also available for the roadmap: `getExecStream` (interactive WebSocket exec), `getLogStream`,
-  `startPortForward(id, port)` (Node-only TCP tunnel), `createSnapshot`, `stop`, `setLifecyclePolicy`,
-  `diskImages.listPublic()`.
-- Package is ESM+CJS; esbuild bundles to CJS. `bufferutil`/`utf-8-validate` are marked external (optional `ws` add-ons).
+- `sandboxes.getExecStream()` / `getLogStream()` / `getProcessesStream()` are **generated HTTP GETs that
+  resolve to `void`**: they never return a socket (SDK README, "Stream operations"). For live exec we
+  open the WebSocket ourselves in `src/execStream.ts`, as the SDK's handwritten `startPortForward` does.
+  `getSandboxGroupConnectionInfo` is `@internal`/not exported, so the streamer takes credential + endpoint itself.
+- Also available: `startPortForward(id, port)` (Node-only TCP tunnel), `createSnapshot`, `stop`,
+  `setLifecyclePolicy`, `diskImages.listPublic()`.
+- Package is ESM+CJS; esbuild bundles to CJS. `ws` is a direct dependency; `bufferutil`/`utf-8-validate` are marked external (optional `ws` add-ons).
 
-## Not yet verified against a live Azure environment
+## `/exec/stream` protocol (probed live, germanywestcentral, api-version 2026-09-01-preview)
 
-The code type-checks against the SDK and the core flow is unit-tested with a fake, but no call has
-been made to a real sandbox group yet. First things to confirm with F5:
-1. `azureCli` auth works for the data-plane scope; whether `vscode` auth is granted at all.
-2. The `ubuntu` public image contains `python3`/`node` (if not, switch `acaSandbox.diskImage`, e.g. `python3.12`).
-3. `writeFile` with `createDirs: true` creates `/tmp/aca-sandbox-runner`.
-4. Whether `Idle` needs `resume()` (we currently resume on `Stopped` and `Idle`).
+`wss://management.<region>.azuredevcompute.io/subscriptions/{sub}/resourceGroups/{rg}/sandboxGroups/{g}/sandboxes/{id}/exec/stream?api-version=…`
+with `Authorization: Bearer <DATA_PLANE_SCOPE token>`. JSON text frames, envelope `{type, data, exitCode, start, resize}`:
+
+- Client first: `{"type":"start","start":{"command":"/bin/sh","tty":false}}`. `command` is **one executable
+  path**: no arguments, no shell parsing (`"ls /tmp"` fails after ~5s with "exec runtime failed before
+  starting the command"; a JSON array is rejected as invalid JSON). Also has `environment`, `width`, `height`.
+- Client: `{"type":"stdin","data":"<base64>"}`; for a PTY, `{"type":"resize","resize":{"width","height"}}` (untested).
+- Server: `session_id` (data = uuid), `stdout`/`stderr` (data = base64, arrives in real time),
+  `exit_code` (`exitCode` number), then close 1000 "Process exited". `error` frames carry **plain-text** data.
+- **No stdin EOF**: `stdin_close` and empty `stdin` are ignored, so we pipe a script into `/bin/sh` and
+  run the snippet with `</dev/null`.
+- **Closing the socket does not kill the process**, and the server never answers a client close frame
+  (~7s then 1006), so we `terminate()` and then kill the snippet's process tree via `exec`
+  (`killTreeCommand`: plain `pkill -f` orphaned the snippet's children, observed live).
+
+## Verified live (a sandbox group in germanywestcentral, 2026-12-03)
+
+- `azureCli` auth works for the data-plane scope (both REST and WebSocket). `vscode` auth: still untested.
+- The `ubuntu` image (Ubuntu 26.04) has `python3` and `bash`, **no `node`** (JS runs exit 127).
+- `writeFile` with `createDirs: true` creates `/tmp/aca-sandbox-runner`.
+- `create()` returned a sandbox already `Running` (~2.3s).
+- Still unverified: whether `Idle` needs `resume()` (we resume on `Stopped` and `Idle`).
 
 ## Roadmap ideas
 
-1. Stream output live via `getExecStream` instead of waiting for `exec` to finish.
-2. Sandbox file explorer: a `FileSystemProvider` (`acasandbox://<id>/path`) over list/read/write/deleteFile.
-3. Pseudoterminal attached to `getExecStream` ("Open Terminal in Sandbox").
-4. Port forwarding with `startPortForward` → local TCP server, then `vscode.env.asExternalUri`.
-5. Set an auto-suspend lifecycle policy on the reused sandbox (`setLifecyclePolicy`).
-6. Upload the whole workspace folder (respecting .gitignore) and run tests in the sandbox.
-7. Interop with the official Azure Container Apps extension's tree (list groups via ARM instead of manual settings).
+1. Sandbox file explorer: a `FileSystemProvider` (`acasandbox://<id>/path`) over list/read/write/deleteFile.
+2. Pseudoterminal ("Open Terminal in Sandbox"): reuse `src/execStream.ts` with `tty:true` + `resize` frames and `bash` as the start command.
+3. Port forwarding with `startPortForward` → local TCP server, then `vscode.env.asExternalUri`.
+4. Set an auto-suspend lifecycle policy on the reused sandbox (`setLifecyclePolicy`).
+5. Upload the whole workspace folder (respecting .gitignore) and run tests in the sandbox.
+6. Interop with the official Azure Container Apps extension's tree (list groups via ARM instead of manual settings).
 
 ## Publishing checklist
 
