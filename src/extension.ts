@@ -221,8 +221,13 @@ async function openFilesCommand(): Promise<void> {
   try {
     const settings = requireGroupSettings();
     const items: Array<vscode.QuickPickItem & { path?: string }> = [
-      { label: "/root", description: "home folder", path: "/root" },
-      { label: SNIPPET_DIR, description: "where Run in Sandbox uploads snippets", path: SNIPPET_DIR },
+      {
+        label: SNIPPET_DIR,
+        description: "your runs",
+        detail: "Snippets you run, and files your code writes with relative paths (runs start here)",
+        path: SNIPPET_DIR,
+      },
+      { label: "/root", description: "home folder", detail: "Mostly hidden shell config files", path: "/root" },
       { label: "/", description: "the whole file system", path: "/" },
       { label: "Other folder…" },
     ];
