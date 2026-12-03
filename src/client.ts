@@ -3,7 +3,13 @@ import type { AccessToken, TokenCredential } from "@azure/core-auth";
 import { AzureCliCredential, AzureDeveloperCliCredential, ChainedTokenCredential } from "@azure/identity";
 import { DATA_PLANE_SCOPE, endpointForRegion, SandboxGroupClient } from "@azure/containerapps-sandbox";
 import type { GroupSettings } from "./config";
-import { createExecStreamer, type ExecStreamer } from "./execStream";
+import { ArmClient } from "./azureResources";
+import {
+  createExecSessionOpener,
+  createExecStreamer,
+  type ExecSessionOpener,
+  type ExecStreamer,
+} from "./execStream";
 
 /**
  * Wraps VS Code's built-in Microsoft sign-in as an Azure TokenCredential.
@@ -21,7 +27,7 @@ class VSCodeSessionCredential implements TokenCredential {
   }
 }
 
-export function createCredential(settings: GroupSettings): TokenCredential {
+export function createCredential(settings: Pick<GroupSettings, "auth" | "tenantId">): TokenCredential {
   if (settings.auth === "vscode") {
     return new VSCodeSessionCredential(settings.tenantId);
   }
@@ -36,11 +42,20 @@ export interface GroupConnection {
   client: SandboxGroupClient;
   /** Live-streaming exec over the `/exec/stream` WebSocket, sharing the client's credential. */
   execStream: ExecStreamer;
+  /** Interactive sessions (terminal) over the same WebSocket. */
+  openSession: ExecSessionOpener;
 }
 
 export function createGroupConnection(settings: GroupSettings): GroupConnection {
   const credential = createCredential(settings);
   const endpoint = endpointForRegion(settings.region);
+  const streamConnection = {
+    credential,
+    endpoint,
+    subscriptionId: settings.subscriptionId,
+    resourceGroup: settings.resourceGroup,
+    sandboxGroup: settings.sandboxGroup,
+  };
   return {
     client: new SandboxGroupClient(
       credential,
@@ -49,14 +64,14 @@ export function createGroupConnection(settings: GroupSettings): GroupConnection 
       settings.resourceGroup,
       settings.sandboxGroup,
     ),
-    execStream: createExecStreamer({
-      credential,
-      endpoint,
-      subscriptionId: settings.subscriptionId,
-      resourceGroup: settings.resourceGroup,
-      sandboxGroup: settings.sandboxGroup,
-    }),
+    execStream: createExecStreamer(streamConnection),
+    openSession: createExecSessionOpener(streamConnection),
   };
+}
+
+/** Azure Resource Manager client (group picker, role grant); needs only the auth settings. */
+export function createArmClient(settings: Pick<GroupSettings, "auth" | "tenantId">): ArmClient {
+  return new ArmClient({ credential: createCredential(settings) });
 }
 
 export { DATA_PLANE_SCOPE };

@@ -31,7 +31,11 @@ Always run `npm run check && npm test` after changes.
 | `src/config.ts` | reads `acaSandbox.*` settings | yes |
 | `src/client.ts` | credential (Azure CLI/azd chain, or VS Code session) + `SandboxGroupClient` | yes |
 | `src/sandboxService.ts` | **core logic**: get-or-create/resume sandbox, wait for Running, upload, exec (streamed or buffered), kill on cancel/timeout, ephemeral cleanup | no |
-| `src/execStream.ts` | live-output exec over the `/exec/stream` WebSocket (`ws`) | no |
+| `src/execStream.ts` | `ExecSession` over the `/exec/stream` WebSocket (`ws`): streamed runs and tty terminals | no |
+| `src/azureResources.ts` | ARM client: list subscriptions/sandbox groups, grant the Data Owner role | no |
+| `src/portForward.ts` | local TCP listener, one SDK `startPortForward` tunnel per connection | no |
+| `src/groupCommands.ts` | Select/create group, grant access, manual entry | yes |
+| `src/terminal.ts` | `Pseudoterminal` bridged to a tty `ExecSession` | yes |
 | `scripts/live-smoke.mts` | live test against a real group (env `ACA_SUBSCRIPTION/ACA_RESOURCE_GROUP/ACA_GROUP/ACA_REGION`; `--buffered`, `--keep`); creates and deletes a sandbox | no |
 | `src/runners.ts`, `src/format.ts` | pure helpers | no |
 
@@ -82,15 +86,25 @@ with `Authorization: Bearer <DATA_PLANE_SCOPE token>`. JSON text frames, envelop
 - `writeFile` with `createDirs: true` creates `/tmp/aca-sandbox-runner`.
 - `create()` returned a sandbox already `Running` (~2.3s).
 - Still unverified: whether `Idle` needs `resume()` (we resume on `Stopped` and `Idle`).
+- tty sessions (`start.tty:true`, `width`/`height`, `environment`): output arrives as stdout with CRLF;
+  `resize` changes `stty size`; `\x03` on stdin interrupts the foreground process. Sending `\x03exit\r`
+  before dropping the socket leaves no shell or child processes behind.
+- A suspended sandbox (auto-suspend after idle) rejects the exec WebSocket upgrade with
+  **HTTP 409 `SandboxNotRunning`**; always go through `ensureReusable()` first. Suspend/resume keeps
+  memory, so a server started in the sandbox survives it.
+- `startPortForward`: ~1.1s to open each tunnel; parallel connections work.
+- ARM: `Microsoft.App/sandboxGroups` list works per subscription with `api-version=2026-02-01-preview`
+  (what `aca` uses); `location` is the short name. Data Owner role ID `c24cf47c-5077-412d-a19c-45202126392c`.
+- The official Azure Container Apps extension (`ms-azuretools.vscode-azurecontainerapps`, 0.13.0) has
+  `containerApps.sandboxes.createGroup`: it prompts for subscription/name/RG/region, returns nothing, and does
+  **not** assign the data-plane role (unlike `aca sandboxgroup create`), hence our "Grant Me Access" step.
 
 ## Roadmap ideas
 
 1. Sandbox file explorer: a `FileSystemProvider` (`acasandbox://<id>/path`) over list/read/write/deleteFile.
-2. Pseudoterminal ("Open Terminal in Sandbox"): reuse `src/execStream.ts` with `tty:true` + `resize` frames and `bash` as the start command.
-3. Port forwarding with `startPortForward` → local TCP server, then `vscode.env.asExternalUri`.
-4. Set an auto-suspend lifecycle policy on the reused sandbox (`setLifecyclePolicy`).
-5. Upload the whole workspace folder (respecting .gitignore) and run tests in the sandbox.
-6. Interop with the official Azure Container Apps extension's tree (list groups via ARM instead of manual settings).
+2. Set an auto-suspend lifecycle policy on the reused sandbox (`setLifecyclePolicy`).
+3. Upload the whole workspace folder (respecting .gitignore) and run tests in the sandbox.
+4. Reuse port-forward tunnels (each new connection costs ~1s today).
 
 ## Publishing checklist
 
