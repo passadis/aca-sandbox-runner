@@ -7,32 +7,61 @@ import {
   missingGroupSettings,
   readGroupSettings,
   readRunnerSettings,
+  readTerminalShell,
   SECTION,
 } from "./config";
 import { formatForOutputPanel } from "./format";
+import {
+  createGroupCommand,
+  enterGroupManuallyCommand,
+  grantAccessCommand,
+  type GroupCommandDeps,
+  selectGroupCommand,
+} from "./groupCommands";
 import { RunCodeTool, TOOL_NAME } from "./lmTool";
+import { PortForwarder } from "./portForward";
 import { errorMessage, type RunOutcome, SandboxRunner } from "./sandboxService";
+import { SandboxPseudoterminal } from "./terminal";
 
 let output: vscode.OutputChannel;
 let statusItem: vscode.StatusBarItem;
 let cachedConnection: { key: string; connection: GroupConnection } | undefined;
 /** Runs are serialized so two quick runs don't each create a "reused" sandbox. */
 let queue: Promise<unknown> = Promise.resolve();
+/** Active port forwards, keyed by sandbox port. */
+const forwards = new Map<number, { forwarder: PortForwarder; sandboxId: string; url: string }>();
 
 class ConfigurationMissingError extends Error {}
 
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel("ACA Sandbox");
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
-  statusItem.command = "acaSandbox.showOutput";
+  statusItem.command = "acaSandbox.menu";
   context.subscriptions.push(output, statusItem);
 
   const runCode = (languageId: string, code: string, token?: vscode.CancellationToken) =>
     enqueue(() => runInSandbox(context, languageId, code, token));
+  const groupDeps: GroupCommandDeps = {
+    log,
+    reportError,
+    checkAccess: async (settings) => {
+      for await (const _ of getClient(settings).sandboxes.list()) break;
+    },
+  };
 
   context.subscriptions.push(
     vscode.commands.registerCommand("acaSandbox.runSelection", () => runSelectionCommand(runCode)),
-    vscode.commands.registerCommand("acaSandbox.configure", configureCommand),
+    vscode.commands.registerCommand("acaSandbox.configure", () => selectGroupCommand(groupDeps)),
+    vscode.commands.registerCommand("acaSandbox.enterGroupManually", enterGroupManuallyCommand),
+    vscode.commands.registerCommand("acaSandbox.createGroup", () => createGroupCommand(groupDeps)),
+    vscode.commands.registerCommand("acaSandbox.grantAccess", () => grantAccessCommand(groupDeps)),
+    vscode.commands.registerCommand("acaSandbox.openTerminal", () => openTerminalCommand(context)),
+    vscode.commands.registerCommand("acaSandbox.forwardPort", () => forwardPortCommand(context)),
+    vscode.commands.registerCommand("acaSandbox.stopPortForward", stopPortForwardCommand),
+    vscode.commands.registerCommand("acaSandbox.menu", menuCommand),
+    vscode.window.registerTerminalProfileProvider("acaSandbox.terminal", {
+      provideTerminalProfile: () => new vscode.TerminalProfile(sandboxTerminalOptions(context)),
+    }),
     vscode.commands.registerCommand("acaSandbox.pickDiskImage", pickDiskImageCommand),
     vscode.commands.registerCommand("acaSandbox.resetSandbox", () => enqueue(() => resetCommand(context))),
     vscode.commands.registerCommand("acaSandbox.showOutput", () => output.show(true)),
@@ -50,8 +79,10 @@ export function activate(context: vscode.ExtensionContext): void {
   updateStatus(context);
 }
 
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
   // Reused sandboxes are intentionally left running (they auto-suspend per the group's policy).
+  await Promise.allSettled([...forwards.values()].map((f) => f.forwarder.stop()));
+  forwards.clear();
 }
 
 // ── Commands ────────────────────────────────────────────────────────────────
@@ -88,31 +119,6 @@ async function runSelectionCommand(
   } catch {
     // runInSandbox already reported the error.
   }
-}
-
-async function configureCommand(): Promise<void> {
-  const current = readGroupSettings();
-  const ask = (prompt: string, value: string, placeHolder: string) =>
-    vscode.window.showInputBox({ title: "Configure ACA Sandbox group", prompt, value, placeHolder, ignoreFocusOut: true });
-
-  const subscriptionId = await ask("Azure subscription ID", current.subscriptionId, "00000000-0000-0000-0000-000000000000");
-  if (subscriptionId === undefined) return;
-  const resourceGroup = await ask("Resource group", current.resourceGroup, "my-sandbox-rg");
-  if (resourceGroup === undefined) return;
-  const sandboxGroup = await ask("Sandbox group name (must already exist)", current.sandboxGroup, "my-sandbox-group");
-  if (sandboxGroup === undefined) return;
-  const region = await ask("Region of the sandbox group", current.region, "eastus2");
-  if (region === undefined) return;
-
-  const config = vscode.workspace.getConfiguration(SECTION);
-  const target = configTarget();
-  await config.update("subscriptionId", subscriptionId.trim(), target);
-  await config.update("resourceGroup", resourceGroup.trim(), target);
-  await config.update("sandboxGroup", sandboxGroup.trim(), target);
-  await config.update("region", region.trim().toLowerCase(), target);
-  void vscode.window.showInformationMessage(
-    `ACA Sandbox configured for group "${sandboxGroup}". Select some code and run "ACA Sandbox: Run Selection or File in Sandbox".`,
-  );
 }
 
 async function pickDiskImageCommand(): Promise<void> {
@@ -152,6 +158,130 @@ async function resetCommand(context: vscode.ExtensionContext): Promise<void> {
   } catch (err) {
     await reportError(err);
   }
+}
+
+// ── Terminal ────────────────────────────────────────────────────────────────
+
+function openTerminalCommand(context: vscode.ExtensionContext): void {
+  const terminal = vscode.window.createTerminal(sandboxTerminalOptions(context));
+  terminal.show();
+}
+
+function sandboxTerminalOptions(context: vscode.ExtensionContext): vscode.ExtensionTerminalOptions {
+  const pty = new SandboxPseudoterminal(async ({ width, height, signal, status }) => {
+    const settings = requireGroupSettings();
+    const runnerSettings = readRunnerSettings();
+    status(`Connecting to sandbox group ${settings.sandboxGroup}…`);
+    // Serialized with runs so a terminal and a run don't both create the reused sandbox.
+    const { sandbox, created } = await enqueue(() =>
+      createRunner(context, settings).ensureReusable(runnerSettings, signal),
+    );
+    updateStatus(context);
+    status(`${created ? "Created" : "Using"} sandbox ${sandbox.id}`);
+    return getConnection(settings).openSession(sandbox.id, {
+      command: readTerminalShell(),
+      tty: true,
+      width,
+      height,
+      environment: { TERM: "xterm-256color", COLORTERM: "truecolor" },
+      signal,
+    });
+  });
+  return { name: "ACA Sandbox", pty, iconPath: new vscode.ThemeIcon("cloud") };
+}
+
+// ── Port forwarding ─────────────────────────────────────────────────────────
+
+async function forwardPortCommand(context: vscode.ExtensionContext): Promise<void> {
+  const input = await vscode.window.showInputBox({
+    title: "Open Sandbox Port in Browser",
+    prompt: "Port your app listens on inside the sandbox (it must listen on 0.0.0.0 or localhost)",
+    value: "8000",
+    validateInput: (v) => (/^\d+$/.test(v.trim()) && +v >= 1 && +v <= 65535 ? undefined : "Enter a port between 1 and 65535"),
+  });
+  if (!input) return;
+  const port = Number(input.trim());
+
+  const existing = forwards.get(port);
+  if (existing) {
+    await vscode.env.openExternal(vscode.Uri.parse(existing.url));
+    return;
+  }
+
+  try {
+    const settings = requireGroupSettings();
+    const runnerSettings = readRunnerSettings();
+    const runner = createRunner(context, settings);
+    const { sandbox } = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "Preparing the sandbox…" },
+      () => enqueue(() => runner.ensureReusable(runnerSettings)),
+    );
+    updateStatus(context);
+    const client = getClient(settings);
+    const forwarder = new PortForwarder(async () => {
+      try {
+        return await client.sandboxes.startPortForward(sandbox.id, port);
+      } catch (err) {
+        // The sandbox may have auto-suspended since forwarding started: resume it and retry once.
+        log(`Port forward: ${errorMessage(err)}; making sure the sandbox is running.`);
+        await enqueue(() => runner.ensureReusable(runnerSettings));
+        return client.sandboxes.startPortForward(sandbox.id, port);
+      }
+    }, log);
+    const localPort = await forwarder.listen(port);
+    const external = await vscode.env.asExternalUri(vscode.Uri.parse(`http://localhost:${localPort}`));
+    forwards.set(port, { forwarder, sandboxId: sandbox.id, url: external.toString(true) });
+    updateStatus(context);
+    log(`Forwarding sandbox port ${port} → http://localhost:${localPort}`);
+    await vscode.env.openExternal(external);
+
+    const stop = "Stop Forwarding";
+    void vscode.window
+      .showInformationMessage(
+        `Sandbox port ${port} is open at http://localhost:${localPort}. Each new connection takes about a second to set up.`,
+        stop,
+      )
+      .then(async (choice) => {
+        if (choice === stop) await stopForward(port);
+      });
+  } catch (err) {
+    await reportError(err);
+  }
+}
+
+async function stopPortForwardCommand(): Promise<void> {
+  if (!forwards.size) {
+    void vscode.window.showInformationMessage("No sandbox ports are being forwarded.");
+    return;
+  }
+  const items = [...forwards.entries()].map(([port, f]) => ({ label: `Sandbox port ${port}`, description: f.url, port }));
+  const picked = items.length === 1 ? items[0] : await vscode.window.showQuickPick(items, { title: "Stop forwarding" });
+  if (picked) await stopForward(picked.port);
+}
+
+async function stopForward(port: number): Promise<void> {
+  const entry = forwards.get(port);
+  if (!entry) return;
+  forwards.delete(port);
+  await entry.forwarder.stop();
+  log(`Stopped forwarding sandbox port ${port}.`);
+  refreshStatus?.();
+}
+
+// ── Status bar menu ─────────────────────────────────────────────────────────
+
+async function menuCommand(): Promise<void> {
+  const items: Array<vscode.QuickPickItem & { command: string }> = [
+    { label: "$(play) Run Selection or File in Sandbox", command: "acaSandbox.runSelection" },
+    { label: "$(terminal) Open Terminal in Sandbox", command: "acaSandbox.openTerminal" },
+    { label: "$(globe) Open Sandbox Port in Browser…", command: "acaSandbox.forwardPort" },
+    ...(forwards.size ? [{ label: "$(debug-disconnect) Stop Port Forwarding…", command: "acaSandbox.stopPortForward" }] : []),
+    { label: "$(output) Show Output", command: "acaSandbox.showOutput" },
+    { label: "$(cloud) Select Sandbox Group…", command: "acaSandbox.configure" },
+    { label: "$(trash) Delete Reused Sandbox", command: "acaSandbox.resetSandbox" },
+  ];
+  const picked = await vscode.window.showQuickPick(items, { title: "ACA Sandbox" });
+  if (picked) await vscode.commands.executeCommand(picked.command);
 }
 
 // ── Running code ────────────────────────────────────────────────────────────
@@ -284,10 +414,18 @@ function log(message: string): void {
 async function reportError(err: unknown): Promise<void> {
   const message = describeError(err);
   log(`Error: ${message}`);
-  const actions = err instanceof ConfigurationMissingError ? ["Configure", "Show Output"] : ["Show Output"];
+  const status = (err as { statusCode?: number } | undefined)?.statusCode;
+  const actions =
+    err instanceof ConfigurationMissingError
+      ? ["Select Sandbox Group", "Show Output"]
+      : status === 401 || status === 403
+        ? ["Grant Me Access", "Show Output"]
+        : ["Show Output"];
   const choice = await vscode.window.showErrorMessage(message, ...actions);
-  if (choice === "Configure") {
+  if (choice === "Select Sandbox Group") {
     await vscode.commands.executeCommand("acaSandbox.configure");
+  } else if (choice === "Grant Me Access") {
+    await vscode.commands.executeCommand("acaSandbox.grantAccess");
   } else if (choice === "Show Output") {
     output.show(true);
   }
@@ -308,17 +446,27 @@ function describeError(err: unknown): string {
   return errorMessage(err);
 }
 
+/** Set on activation so helpers without the extension context can refresh the status bar. */
+let refreshStatus: (() => void) | undefined;
+
 function updateStatus(context: vscode.ExtensionContext): void {
+  refreshStatus = () => updateStatus(context);
   const settings = readGroupSettings();
   if (missingGroupSettings(settings).length) {
     statusItem.hide();
     return;
   }
   const id = context.workspaceState.get<string>(storeKey(settings));
-  statusItem.text = `$(cloud) ${settings.sandboxGroup}${id ? `: ${id.slice(0, 8)}` : ""}`;
-  statusItem.tooltip = id
-    ? `ACA Sandbox ${id} in ${settings.sandboxGroup} (${settings.region}). Click to show output.`
-    : `ACA Sandbox group ${settings.sandboxGroup} (${settings.region}). No sandbox yet.`;
+  const ports = [...forwards.keys()];
+  statusItem.text =
+    `$(cloud) ${settings.sandboxGroup}${id ? `: ${id.slice(0, 8)}` : ""}` +
+    (ports.length ? ` $(globe) ${ports.join(",")}` : "");
+  statusItem.tooltip =
+    (id
+      ? `ACA Sandbox ${id} in ${settings.sandboxGroup} (${settings.region}).`
+      : `ACA Sandbox group ${settings.sandboxGroup} (${settings.region}). No sandbox yet.`) +
+    (ports.length ? ` Forwarding port${ports.length > 1 ? "s" : ""} ${ports.join(", ")}.` : "") +
+    " Click for actions.";
   statusItem.show();
 }
 

@@ -192,6 +192,17 @@ export class SandboxRunner {
     return id;
   }
 
+  /**
+   * The workspace's reusable sandbox, resumed or created as needed. The terminal and port
+   * forwarding always use it (also in ephemeral mode, where only runs get fresh sandboxes).
+   */
+  async ensureReusable(
+    settings: RunnerSettings,
+    signal?: AbortSignal,
+  ): Promise<{ sandbox: Sandbox; created: boolean }> {
+    return this.getOrCreateReusable(settings, signal);
+  }
+
   private async getOrCreateReusable(
     settings: RunnerSettings,
     signal?: AbortSignal,

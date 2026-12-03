@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 (preview)
+
+- **Select Sandbox Group…** replaces typing four values: pick your subscription and sandbox group
+  from a list. Manual entry is still available.
+- **Create a sandbox group** from the picker through Microsoft's Azure Container Apps extension
+  (installed on request) or the Azure portal.
+- **Grant Me Access**: assigns you the "Container Apps SandboxGroup Data Owner" role when access is
+  denied, or copies the command for an admin if you can't assign roles.
+- **Open Terminal in Sandbox**: an interactive shell with colors, resizing and Ctrl-C; also an
+  **ACA Sandbox** terminal profile. Setting `acaSandbox.terminalShell` (default `/bin/bash`).
+- **Open Sandbox Port in Browser**: forwards a port of the sandbox to `localhost` and opens it.
+- Clicking the status bar item opens a menu of all sandbox actions.
+
 ## 0.1.0 (preview)
 
 - Run selection or file in an Azure Container Apps Sandbox.

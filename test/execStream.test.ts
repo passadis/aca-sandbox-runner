@@ -5,6 +5,7 @@ import { after, before, describe, it } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   buildStdinScript,
+  createExecSessionOpener,
   createExecStreamer,
   ExecStreamStartError,
   execStreamUrl,
@@ -176,6 +177,52 @@ describe("execStream (against a local fake of /exec/stream)", () => {
       /Cancelled by user/,
     );
     assert.ok(Date.now() - started < 2000);
+  });
+
+  it("runs an interactive tty session: start options, stdin, resize, exit code", async () => {
+    const seen: unknown[] = [];
+    scenarios.set("tty", (ws) => {
+      ws.send(frame("session_id", { data: "s" }));
+      ws.send(frame("stdout", { data: b64("root ➜ / $ ") }));
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as { type: string; data?: string; resize?: unknown };
+        seen.push(msg.type === "stdin" ? `stdin:${Buffer.from(msg.data!, "base64").toString()}` : msg);
+        if (msg.type === "stdin" && Buffer.from(msg.data!, "base64").toString() === "exit\r") {
+          ws.send(frame("stdout", { data: b64("exit\r\n") }));
+          ws.send(frame("exit_code", { exitCode: 0 }));
+        }
+      });
+    });
+    const open = createExecSessionOpener({
+      credential: { getToken: async () => ({ token: "tok", expiresOnTimestamp: Date.now() + 60_000 }) },
+      endpoint,
+      subscriptionId: "sub",
+      resourceGroup: "rg",
+      sandboxGroup: "grp",
+    });
+    const session = await open("tty", {
+      command: "/bin/bash",
+      tty: true,
+      width: 100,
+      height: 30,
+      environment: { TERM: "xterm-256color" },
+    });
+    let screen = "";
+    session.onOutput = (_s, t) => (screen += t);
+    session.write("ls\r"); // queued until the socket opens
+    await session.started;
+    session.resize(140, 45);
+    session.write("exit\r");
+    assert.equal(await session.exited, 0);
+
+    const [start, firstStdin] = received.get("tty") as Array<{ type: string; start?: unknown; data?: string }>;
+    assert.deepEqual(start, {
+      type: "start",
+      start: { command: "/bin/bash", tty: true, width: 100, height: 30, environment: { TERM: "xterm-256color" } },
+    });
+    assert.equal(Buffer.from(firstStdin.data!, "base64").toString(), "ls\r");
+    assert.deepEqual(seen, [{ type: "resize", resize: { width: 140, height: 45 } }, "stdin:exit\r"]);
+    assert.equal(screen, "root ➜ / $ exit\r\n");
   });
 
   it("refuses to start when the signal is already aborted", async () => {

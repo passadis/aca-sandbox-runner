@@ -8,27 +8,23 @@ Run code — your own snippets or code written by an AI agent — in an isolated
 
 - **Run Selection or File in Sandbox** — select code (or nothing, to run the whole file) and press `Ctrl+Alt+Shift+R` (`Cmd+Alt+Shift+R` on macOS), use the editor context menu, or the Run button in the editor title bar. Output streams live into the **ACA Sandbox** output panel as your code produces it, followed by the exit code and timing.
 - **Cancel or time out cleanly** — cancelling a run (or hitting `acaSandbox.execTimeoutSeconds`) stops the process and everything it started inside the sandbox.
+- **Open Terminal in Sandbox** — a real interactive shell (colors, resizing, Ctrl-C) inside the sandbox, right in VS Code's terminal panel. Also available as the **ACA Sandbox** terminal profile.
+- **Open Sandbox Port in Browser** — start a web app in the sandbox (for example `python3 -m http.server 8000` in the sandbox terminal) and open it on `http://localhost:<port>`. Each new connection takes about a second to set up, so the first page load is slower than local.
 - **Copilot agent tool** — `#acaSandbox` lets Copilot (agent mode) run code it wrote in your sandbox. Every run asks for confirmation first.
 - **Reuse or ephemeral** — keep one warm sandbox per workspace (fast, keeps installed packages), or create and delete a fresh one for every run.
 - **Stopped sandboxes resume automatically**, and a deleted sandbox is replaced transparently.
 - **Choose Public Disk Image** — pick from the images available in your sandbox group.
+- **Status bar menu** — click the ☁ item for all sandbox actions.
 
-## Requirements
+## Getting started
 
-1. An existing **sandbox group** (`Microsoft.App/sandboxGroups`). Create one in the [Sandboxes portal](https://sandboxes.azure.com), with Bicep/Terraform, or with the official Azure Container Apps extension (**Create Sandbox Group…**).
-2. The **Container Apps SandboxGroup Data Owner** role on that group for your account:
+1. Sign in with `az login` (or `azd auth login`).
+2. Run **ACA Sandbox: Select Sandbox Group…** from the Command Palette and pick your subscription and sandbox group.
+   - **No sandbox group yet?** Choose **Create a new sandbox group…**. It opens the create wizard of Microsoft's [Azure Container Apps extension](https://marketplace.visualstudio.com/items?itemName=ms-azuretools.vscode-azurecontainerapps) (installed on request), or you can create one in the [Azure portal](https://containerapps.azure.com/sandbox-groups).
+   - **Access denied?** Your account needs the **Container Apps SandboxGroup Data Owner** role on the group. Choose **Grant Me Access** when prompted. That needs Owner or User Access Administrator rights; without them, the extension copies the command for an admin to run. New role assignments can take a few minutes to apply.
+3. Open a file and press `Ctrl+Alt+Shift+R`, or open a terminal in the sandbox.
 
-   ```bash
-   az role assignment create \
-     --role "Container Apps SandboxGroup Data Owner" \
-     --assignee-object-id "$(az ad signed-in-user show --query id -o tsv)" \
-     --assignee-principal-type User \
-     --scope "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.App/sandboxGroups/<group>"
-   ```
-
-3. Sign in with `az login` (or `azd auth login`).
-
-Then run **ACA Sandbox: Configure Sandbox Group** from the Command Palette.
+You can still enter the four values yourself with **ACA Sandbox: Enter Sandbox Group Details Manually…**.
 
 ## Settings
 
@@ -40,12 +36,13 @@ Then run **ACA Sandbox: Configure Sandbox Group** from the Command Palette.
 | `acaSandbox.sandboxMode` | `reuse` | `reuse` or `ephemeral`. |
 | `acaSandbox.runners` | python, node, bash… | Command per language ID; `{file}` is the uploaded snippet path. The `ubuntu` image ships `python3` and `bash` but not `node`. |
 | `acaSandbox.streamOutput` | `true` | Stream output live. Falls back to showing output at the end if the stream can't be opened. |
+| `acaSandbox.terminalShell` | `/bin/bash` | Shell for **Open Terminal in Sandbox** (a single executable path). |
 | `acaSandbox.cpu` / `memory` | `1000m` / `2048Mi` | Resources for new sandboxes. |
 | `acaSandbox.readyTimeoutSeconds` / `execTimeoutSeconds` | 180 / 120 | Timeouts. |
 
 ## Cost and safety
 
-Sandboxes are billable Azure resources in your subscription. In `reuse` mode the sandbox is left in place between runs; use **ACA Sandbox: Delete Reused Sandbox** when you're done. Sandboxes don't see your local files — only the code you send.
+Sandboxes are billable Azure resources in your subscription. In `reuse` mode the sandbox is left in place between runs; use **ACA Sandbox: Delete Reused Sandbox** when you're done. Sandboxes don't see your local files — only the code you send. The terminal and forwarded ports always use the workspace's reused sandbox, also in `ephemeral` mode.
 
 ## Development
 

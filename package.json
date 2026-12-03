@@ -2,7 +2,7 @@
   "name": "aca-sandbox-runner",
   "displayName": "ACA Sandbox Runner",
   "description": "Run code (and AI-generated code) in isolated Azure Container Apps Sandboxes instead of on your machine. Includes a Copilot agent tool.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "KonstantinosPassadis",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -45,7 +45,7 @@
       },
       {
         "command": "acaSandbox.configure",
-        "title": "Configure Sandbox Group",
+        "title": "Select Sandbox Group…",
         "category": "ACA Sandbox"
       },
       {
@@ -61,6 +61,43 @@
       {
         "command": "acaSandbox.showOutput",
         "title": "Show Output",
+        "category": "ACA Sandbox"
+      },
+      {
+        "command": "acaSandbox.createGroup",
+        "title": "Create Sandbox Group…",
+        "category": "ACA Sandbox"
+      },
+      {
+        "command": "acaSandbox.grantAccess",
+        "title": "Grant Me Access to the Sandbox Group",
+        "category": "ACA Sandbox"
+      },
+      {
+        "command": "acaSandbox.enterGroupManually",
+        "title": "Enter Sandbox Group Details Manually…",
+        "category": "ACA Sandbox"
+      },
+      {
+        "command": "acaSandbox.openTerminal",
+        "title": "Open Terminal in Sandbox",
+        "category": "ACA Sandbox",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "acaSandbox.forwardPort",
+        "title": "Open Sandbox Port in Browser…",
+        "category": "ACA Sandbox",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "acaSandbox.stopPortForward",
+        "title": "Stop Port Forwarding…",
+        "category": "ACA Sandbox"
+      },
+      {
+        "command": "acaSandbox.menu",
+        "title": "Show Sandbox Actions",
         "category": "ACA Sandbox"
       }
     ],
@@ -172,6 +209,11 @@
           "default": true,
           "markdownDescription": "Show output in the **ACA Sandbox** panel as the code produces it (over a WebSocket exec stream). When off, or if the stream can't be opened, output appears when the run finishes."
         },
+        "acaSandbox.terminalShell": {
+          "type": "string",
+          "default": "/bin/bash",
+          "markdownDescription": "Shell started by **ACA Sandbox: Open Terminal in Sandbox**. A single executable path (no arguments), e.g. `/bin/bash` or `/bin/sh` for images without bash."
+        },
         "acaSandbox.runners": {
           "type": "object",
           "additionalProperties": {
@@ -229,7 +271,16 @@
           ]
         }
       }
-    ]
+    ],
+    "terminal": {
+      "profiles": [
+        {
+          "id": "acaSandbox.terminal",
+          "title": "ACA Sandbox",
+          "icon": "cloud"
+        }
+      ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run check && node esbuild.mjs --production",

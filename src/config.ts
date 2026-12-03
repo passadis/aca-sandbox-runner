@@ -49,3 +49,8 @@ export function configTarget(): vscode.ConfigurationTarget {
     ? vscode.ConfigurationTarget.Workspace
     : vscode.ConfigurationTarget.Global;
 }
+
+/** Executable for "Open Terminal in Sandbox" (one path: the service does no argument parsing). */
+export function readTerminalShell(): string {
+  return vscode.workspace.getConfiguration(SECTION).get<string>("terminalShell", "/bin/bash").trim() || "/bin/bash";
+}
