@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 (preview)
+
+- **Delete This Workspace's Sandbox** now deletes only the sandbox you confirmed. If a run replaced
+  it while the dialog was open, nothing is deleted and you're told which sandbox the workspace uses now.
+- The record of which workspace reuses which sandbox is stored per sandbox, so two VS Code windows
+  can no longer overwrite each other's entries (which could make a sandbox in use look unused to
+  **Clean Up Sandboxes**). Entries from 0.4.0 are migrated automatically.
+
 ## 0.4.0 (preview)
 
 - **Clean Up Sandboxes in Group…**: lists every sandbox in the group (state, stopped since, labels,

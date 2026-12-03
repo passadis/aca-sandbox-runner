@@ -123,7 +123,9 @@ with `Authorization: Bearer <DATA_PLANE_SCOPE token>`. JSON text frames, envelop
   `lifecycle {autoSuspend, autoDelete {enabled, deleteIntervalInDays}}`, `coldStorageSizeInMb`, `ports`. Our sandboxes carry
   `SANDBOX_LABELS` (`createdBy: aca-sandbox-runner`); other apps' sandboxes may share the group, so never delete by default
   anything without that label.
-- Which workspace reuses which sandbox is recorded in `globalState["acaSandbox.knownSandboxes"]` (machine-wide, best effort).
+- Which workspace reuses which sandbox is recorded machine-wide in `globalState`, **one key per sandbox**
+  (`acaSandbox.knownSandbox:<id>`): windows share global state, and a single map written back whole let windows
+  erase each other's entries (0.4.0's `acaSandbox.knownSandboxes` map is migrated on activation).
 
 ## Roadmap ideas
 

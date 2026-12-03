@@ -178,10 +178,14 @@ export class SandboxRunner {
     }
   }
 
-  /** Deletes the remembered sandbox, if any. Returns the deleted ID. */
-  async resetReusable(): Promise<string | undefined> {
+  /**
+   * Deletes the remembered sandbox, if any. Returns the deleted ID.
+   * With `expectedId` (the sandbox the user confirmed), nothing is deleted and undefined is returned
+   * if the workspace has meanwhile moved to another sandbox, e.g. a run replaced a deleted one.
+   */
+  async resetReusable(expectedId?: string): Promise<string | undefined> {
     const id = this.store.get();
-    if (!id) {
+    if (!id || (expectedId !== undefined && id !== expectedId)) {
       return undefined;
     }
     try {

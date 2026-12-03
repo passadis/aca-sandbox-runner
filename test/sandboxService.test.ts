@@ -178,6 +178,17 @@ describe("SandboxRunner", () => {
     assert.equal(getStored(), undefined);
     assert.equal(await runner.resetReusable(), undefined);
   });
+
+  it("resetReusable(expectedId) leaves a sandbox that replaced the confirmed one alone", async () => {
+    const fake = new FakeApi();
+    const { runner, getStored } = makeRunner(fake);
+    await runner.run({ languageId: "python", code: "1" }, settings); // workspace now uses sb-1
+    assert.equal(await runner.resetReusable("sb-old"), undefined);
+    assert.equal(getStored(), "sb-1");
+    assert.ok(!fake.calls.some((c) => c.startsWith("delete")), fake.calls.join("\n"));
+    assert.equal(await runner.resetReusable("sb-1"), "sb-1");
+    assert.ok(fake.calls.includes("delete sb-1"), fake.calls.join("\n"));
+  });
 });
 
 describe("SandboxRunner streaming", () => {
