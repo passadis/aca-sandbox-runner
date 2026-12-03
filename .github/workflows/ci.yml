@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - name: Package
+        run: npx vsce package --no-dependencies -o aca-sandbox-runner.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: aca-sandbox-runner.vsix

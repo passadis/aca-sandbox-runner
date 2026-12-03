@@ -12,3 +12,4 @@ CLAUDE.md
 samples/**
 scripts/**
 media/*.svg
+.github/**

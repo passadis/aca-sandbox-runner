@@ -1,0 +1,53 @@
+name: Publish to VS Code Marketplace
+
+# Publishes when a version tag is pushed, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
+# Auth is Marketplace Trusted Publishing (OIDC): no token is stored in the repo. The publisher
+# KonstantinosPassadis must have a Trusted Publishing policy for this repo and the file
+# `.github/workflows/publish.yml`.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets vsce exchange GitHub's OIDC token for a Marketplace token
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check the tag matches package.json
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${version}"
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+      - name: Package
+        run: npx vsce package --no-dependencies -o aca-sandbox-runner-${GITHUB_REF_NAME}.vsix
+
+      - name: Publish
+        run: npx vsce publish --oidc --packagePath aca-sandbox-runner-${GITHUB_REF_NAME}.vsix
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: aca-sandbox-runner-*.vsix
